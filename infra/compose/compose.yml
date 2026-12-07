@@ -36,5 +36,48 @@ services:
     memswap_limit: 6g  # = mem_limit : le conteneur ne peut pas déborder sur le swap
     cpus: "6"
 
+  # Index de recherche (dérivé de data/transcripts, reconstructible). Aucun port publié.
+  db:
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    environment:
+      POSTGRES_USER: capte
+      POSTGRES_DB: capte
+      POSTGRES_PASSWORD_FILE: /run/secrets/db-password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./secrets/db-password:/run/secrets/db-password:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "capte", "-d", "capte"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 1g
+    memswap_limit: 1g
+
+  # Indexe les transcriptions (embeddings bge-m3, CPU) et sert la recherche à Claude Code (MCP).
+  # Seul port publié : 127.0.0.1:8091, protégé par le jeton secrets/mcp-token.
+  rag:
+    build: ../../rag
+    user: "${UID:-1000}:${GID:-1000}"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_PASSWORD_FILE: /run/secrets/db-password
+      MCP_TOKEN_FILE: /run/secrets/mcp-token
+      THREADS: "${RAG_THREADS:-4}"
+    volumes:
+      - ${DATA_DIR:-../../data}:/data:ro
+      - ./secrets/db-password:/run/secrets/db-password:ro
+      - ./secrets/mcp-token:/run/secrets/mcp-token:ro
+      - models:/models
+    ports:
+      - "127.0.0.1:${RAG_PORT:-8091}:8091"
+    restart: unless-stopped
+    mem_limit: 4g
+    memswap_limit: 4g
+    cpus: "4"
+
 volumes:
   models:
+  pgdata:

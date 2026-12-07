@@ -1,0 +1,8 @@
+# Dépendances directes. Verrou complet : requirements.txt, régénéré par
+#   uv pip compile requirements.in -o requirements.txt --python-version 3.12 --python-platform x86_64-manylinux_2_28 --index-strategy unsafe-best-match
+--extra-index-url https://download.pytorch.org/whl/cpu
+mcp==2.3.0
+psycopg[binary]==3.3.9
+sentence-transformers==6.3.0
+# Roues CPU uniquement (même version que le transcriber).
+torch==2.11.0+cpu
