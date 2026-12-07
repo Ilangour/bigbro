@@ -13,6 +13,9 @@ INBOX, OUT, DONE, FAILED = DATA / "inbox", DATA / "transcripts", DATA / "done", 
 VOICES = DATA / "voices"  # voices/<nom>/*.m4a : échantillons où <nom> parle seul
 # ponytail: seuil de similarité cosinus fixé à la main ; à recalibrer sur de vraies journées.
 VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", "0.6"))
+# Sensibilité du filtre de silence Silero (défaut faster-whisper 0.5) : plus bas = garde la voix faible
+# (téléphone en poche, voix basse), au prix de quelques hallucinations possibles sur du bruit.
+VAD_THRESHOLD = float(os.environ.get("VAD_THRESHOLD", "0.35"))
 TOKEN_FILE = Path(os.environ.get("HF_TOKEN_FILE", "/run/secrets/hf-token"))
 THREADS = int(os.environ.get("THREADS", "6"))  # 6 des 16 cœurs : le PC reste utilisable
 WHISPER_MODEL = "large-v3-turbo"
@@ -116,7 +119,8 @@ def process(path, whisper, diarizer, voices):
 
     t0 = time.monotonic()
     audio = decode_audio(str(path), sampling_rate=16000)  # décodé une seule fois, pour les deux modèles
-    found, info = whisper.transcribe(audio, language="fr", vad_filter=True)
+    found, info = whisper.transcribe(audio, language="fr", vad_filter=True,
+                                      vad_parameters={"threshold": VAD_THRESHOLD})
     segments = [{"start": round(s.start, 2), "end": round(s.end, 2), "speaker": None, "text": s.text.strip()}
                 for s in found]
     t1 = time.monotonic()
