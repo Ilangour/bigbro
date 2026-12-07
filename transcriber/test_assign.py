@@ -8,4 +8,16 @@ segs = [{"start": 0.5, "end": 3.0},    # entièrement dans SPEAKER_00
         {"start": 20.0, "end": 22.0}]  # personne ne parle -> None
 assert [s["speaker"] for s in assign_speakers(segs, turns)] == ["SPEAKER_00", "SPEAKER_01", "SPEAKER_01", None]
 assert assign_speakers([{"start": 0, "end": 1}], [])[0]["speaker"] is None
-print("ok")
+print("ok attribution")
+
+# Reconnaissance des voix connues
+import numpy as np
+from transcriber import name_speakers
+voices = {"ilan": np.array([1.0, 0.0]), "paul": np.array([0.0, 1.0])}
+embs = np.array([[0.9, 0.1], [0.5, 0.5], [np.nan, np.nan]])
+names = name_speakers(["A", "B", "C"], embs, voices, 0.8)
+assert names["A"][0] == "ilan" and names["A"][1] > 0.99
+assert names["B"][0] is None          # à égale distance des deux : sous le seuil
+assert names["C"] == (None, None)     # empreinte absente (locuteur trop bref)
+assert name_speakers(["A"], embs[:1], {}, 0.5)["A"] == (None, None)  # aucune voix connue
+print("ok voix")

@@ -10,6 +10,9 @@ from pathlib import Path
 
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 INBOX, OUT, DONE, FAILED = DATA / "inbox", DATA / "transcripts", DATA / "done", DATA / "failed"
+VOICES = DATA / "voices"  # voices/<nom>/*.m4a : échantillons où <nom> parle seul
+# ponytail: seuil de similarité cosinus fixé à la main ; à recalibrer sur de vraies journées.
+VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", "0.6"))
 TOKEN_FILE = Path(os.environ.get("HF_TOKEN_FILE", "/run/secrets/hf-token"))
 THREADS = int(os.environ.get("THREADS", "6"))  # 6 des 16 cœurs : le PC reste utilisable
 WHISPER_MODEL = "large-v3-turbo"
@@ -33,6 +36,51 @@ def assign_speakers(segments, turns):
                 overlap[speaker] = overlap.get(speaker, 0) + o
         seg["speaker"] = max(overlap, key=overlap.get) if overlap else None
     return segments
+
+
+def name_speakers(labels, embeddings, voices, threshold):
+    """Pour chaque locuteur du fichier, la voix connue la plus proche (similarité cosinus)
+    si elle dépasse le seuil. Renvoie {label: (nom ou None, similarité ou None)}."""
+    import numpy as np
+    names = {}
+    for label, emb in zip(labels, embeddings):
+        best, sim = None, None
+        if not np.isnan(emb).any():
+            emb = emb / np.linalg.norm(emb)
+            for name, ref in voices.items():
+                s = float(emb @ ref)
+                if sim is None or s > sim:
+                    best, sim = name, s
+        names[label] = (best if sim is not None and sim >= threshold else None, sim)
+    return names
+
+
+def diarize(diarizer, audio):
+    import torch
+    return diarizer({"waveform": torch.from_numpy(audio)[None], "sample_rate": 16000})
+
+
+def load_voices(diarizer):
+    """Empreinte moyenne (normalisée) de chaque voix connue, à partir de ses échantillons.
+    Dans chaque échantillon, on garde le locuteur qui parle le plus longtemps."""
+    import numpy as np
+    from faster_whisper import decode_audio
+    voices = {}
+    for folder in sorted(p for p in VOICES.glob("*") if p.is_dir()):
+        embs = []
+        for f in sorted(folder.iterdir()):
+            if f.suffix.lower() not in AUDIO_EXT:
+                continue
+            out = diarize(diarizer, decode_audio(str(f), sampling_rate=16000))
+            labels = out.speaker_diarization.labels()
+            if labels:
+                top = out.speaker_diarization.chart()[0][0]
+                embs.append(out.speaker_embeddings[labels.index(top)])
+        if embs:
+            ref = np.mean(embs, axis=0)
+            voices[folder.name] = ref / np.linalg.norm(ref)
+            log.info("Voix connue : %s (%d échantillon(s))", folder.name, len(embs))
+    return voices
 
 
 def started_at(path):
@@ -63,8 +111,7 @@ def load_diarizer():
         return None
 
 
-def process(path, whisper, diarizer):
-    import torch
+def process(path, whisper, diarizer, voices):
     from faster_whisper import decode_audio
 
     t0 = time.monotonic()
@@ -74,10 +121,18 @@ def process(path, whisper, diarizer):
                 for s in found]
     t1 = time.monotonic()
 
+    speakers = {}
     if diarizer and segments:
-        result = diarizer({"waveform": torch.from_numpy(audio)[None], "sample_rate": 16000})
+        result = diarize(diarizer, audio)
+        labels = result.speaker_diarization.labels()
+        names = name_speakers(labels, result.speaker_embeddings, voices, VOICE_THRESHOLD)
+        # Empreinte gardée dans le JSON : permettra de reconnaître après coup des voix ajoutées plus tard.
+        speakers = {label: {"name": names[label][0],
+                            "similarity": None if names[label][1] is None else round(names[label][1], 3),
+                            "embedding": [round(float(x), 5) for x in emb]}
+                    for label, emb in zip(labels, result.speaker_embeddings)}
         # « exclusive » = sans chevauchement de locuteurs : prévu par pyannote pour l'alignement avec un texte
-        turns = [(turn.start, turn.end, speaker)
+        turns = [(turn.start, turn.end, names.get(speaker, (None,))[0] or speaker)
                  for turn, _, speaker in result.exclusive_speaker_diarization.itertracks(yield_label=True)]
         assign_speakers(segments, turns)
     t2 = time.monotonic()
@@ -92,6 +147,7 @@ def process(path, whisper, diarizer):
         "diarization_model": DIAR_MODEL if diarizer else None,
         "transcription_seconds": round(t1 - t0, 2),
         "diarization_seconds": round(t2 - t1, 2) if diarizer else None,
+        "speakers": speakers,
         "segments": segments,
     }, ensure_ascii=False, indent=2))
     base = start or datetime.min  # nom non daté : l'heure affichée est l'offset dans le fichier
@@ -111,6 +167,7 @@ def main():
     log.info("Chargement de %s (CPU, int8, %d threads)…", WHISPER_MODEL, THREADS)
     whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=THREADS)
     diarizer = load_diarizer()
+    voices = load_voices(diarizer) if diarizer else {}
     log.info("Surveillance de %s toutes les %d s", INBOX, POLL_S)
 
     sizes = {}  # taille vue au sondage précédent
@@ -123,9 +180,11 @@ def main():
                 sizes[path.name] = st.st_size  # encore en cours d'envoi : on revoit au prochain tour
                 continue
             sizes.pop(path.name)
-            diarizer = diarizer or load_diarizer()  # le jeton peut arriver après le démarrage
+            if not diarizer:  # le jeton peut arriver après le démarrage
+                diarizer = load_diarizer()
+                voices = load_voices(diarizer) if diarizer else {}
             try:
-                process(path, whisper, diarizer)
+                process(path, whisper, diarizer, voices)
                 dest = DONE
             except Exception as e:
                 log.exception("Échec sur %s", path.name)
