@@ -21,3 +21,11 @@ assert names["B"][0] is None          # à égale distance des deux : sous le se
 assert names["C"] == (None, None)     # empreinte absente (locuteur trop bref)
 assert name_speakers(["A"], embs[:1], {}, 0.5)["A"] == (None, None)  # aucune voix connue
 print("ok voix")
+
+from pathlib import Path
+from transcriber import started_at
+assert started_at(Path("2026-12-08_09-08-36 15.m4a")).strftime("%H:%M:%S") == "16:08:36"
+assert started_at(Path("2026-12-08_09-08-36 1.m4a")).strftime("%H:%M:%S") == "09:08:36"
+assert started_at(Path("2026-12-07_20-30-16.m4a")).strftime("%H:%M:%S") == "20:30:16"
+assert started_at(Path("memo.m4a")) is None
+print("ok heure des morceaux")

@@ -22,6 +22,7 @@ WHISPER_MODEL = "large-v3-turbo"
 DIAR_MODEL = "pyannote/speaker-diarization-community-1"
 AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".ogg", ".opus"}
 POLL_S = 30
+SPLIT_S = int(os.environ.get("SPLIT_S", 1800))  # durée d'un morceau Audio Memos
 STABLE_S = 300  # l'iPhone peut suspendre un envoi en arrière-plan : on attend 5 min sans changement
 
 log = logging.getLogger("transcriber")
@@ -88,11 +89,15 @@ def load_voices(diarizer):
 
 
 def started_at(path):
-    """Date de début déduite du nom (2026-12-07_20-30-16.m4a), sinon None."""
+    """Date de début déduite du nom, sinon None.
+    « 2026-12-08_09-08-36 15.m4a » = 15e morceau d'un mémo scindé : début du mémo + 14 × SPLIT_S."""
     try:
-        return datetime.strptime(path.stem[:19], "%Y-%m-%d_%H-%M-%S")
+        start = datetime.strptime(path.stem[:19], "%Y-%m-%d_%H-%M-%S")
     except ValueError:
         return None
+    part = path.stem[19:].strip()
+    # ponytail: suppose des morceaux de durée fixe (réglage « Scinder » d'Audio Memos), à changer si le réglage change
+    return start + timedelta(seconds=(int(part) - 1) * SPLIT_S) if part.isdigit() else start
 
 
 def load_diarizer():
@@ -121,9 +126,10 @@ def process(path, whisper, diarizer, voices):
     t0 = time.monotonic()
     audio = decode_audio(str(path), sampling_rate=16000)  # décodé une seule fois, pour les deux modèles
     found, info = whisper.transcribe(audio, language="fr", vad_filter=True,
-                                      vad_parameters={"threshold": VAD_THRESHOLD})
+                                      vad_parameters={"threshold": VAD_THRESHOLD},
+                                      condition_on_previous_text=False)  # évite les boucles « Merci. Merci. Merci. »
     segments = [{"start": round(s.start, 2), "end": round(s.end, 2), "speaker": None, "text": s.text.strip()}
-                for s in found]
+                for s in found if any(c.isalnum() for c in s.text)]  # « ... » = bruit pris pour de la parole
     t1 = time.monotonic()
 
     speakers = {}
