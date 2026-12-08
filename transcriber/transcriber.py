@@ -21,7 +21,8 @@ THREADS = int(os.environ.get("THREADS", "6"))  # 6 des 16 cœurs : le PC reste u
 WHISPER_MODEL = "large-v3-turbo"
 DIAR_MODEL = "pyannote/speaker-diarization-community-1"
 AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".ogg", ".opus"}
-POLL_S = STABLE_S = 30
+POLL_S = 30
+STABLE_S = 300  # l'iPhone peut suspendre un envoi en arrière-plan : on attend 5 min sans changement
 
 log = logging.getLogger("transcriber")
 
@@ -180,7 +181,8 @@ def main():
             if path.suffix.lower() not in AUDIO_EXT or path.name.startswith("."):
                 continue
             st = path.stat()
-            if sizes.get(path.name) != st.st_size or time.time() - st.st_mtime < STABLE_S:
+            # fichier vide = envoi commencé mais pas encore de données : on n'y touche jamais
+            if st.st_size == 0 or sizes.get(path.name) != st.st_size or time.time() - st.st_mtime < STABLE_S:
                 sizes[path.name] = st.st_size  # encore en cours d'envoi : on revoit au prochain tour
                 continue
             sizes.pop(path.name)
