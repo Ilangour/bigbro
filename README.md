@@ -1,43 +1,48 @@
-# Capte
+# BigBro
 
-Enregistrer ses journées de travail avec un iPhone, les transcrire **en local**, puis les interroger depuis Claude Code.
-Aucun service cloud entre le téléphone et la machine : l'audio, les transcriptions et l'index restent chez soi.
+Record your working days with an iPhone, transcribe them **locally**, then query them from Claude Code.
+No cloud service between the phone and the machine: audio, transcripts and index stay at home.
 
 ```
-iPhone (app d'enregistrement, envoi WebDAV)
-   │  via Tailscale (réseau privé chiffré)
+iPhone (recording app, WebDAV upload)
+   │  over Tailscale (encrypted private network)
    ▼
 webdav       rclone serve webdav → data/inbox/
-transcriber  faster-whisper large-v3-turbo + pyannote (qui parle), CPU → data/transcripts/*.json|txt
+transcriber  faster-whisper large-v3-turbo + pyannote (who speaks), CPU → data/transcripts/*.json|txt
 db           PostgreSQL 17 + pgvector
-rag          embeddings BGE-M3 + recherche hybride (plein texte français + vecteurs, RRF)
-             servie à Claude Code comme serveur MCP sur 127.0.0.1:8091 (jeton Bearer)
+rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
+             served to Claude Code as an MCP server on 127.0.0.1:8091 (Bearer token)
 ```
 
-## Ce que fait chaque brique
+## What each part does
 
-- **transcriber/** : prend chaque fichier audio une fois stable (taille inchangée 5 min, fichiers vides ignorés),
-  transcrit, attribue les locuteurs et reconnaît les voix connues (empreintes dans `data/voices/<nom>/`).
-  Gère les enregistrements scindés en morceaux (`AAAA-MM-JJ_HH-MM-SS N.m4a`) pour dater chaque morceau.
-- **rag/** : indexe les transcriptions dans Postgres et expose trois outils MCP :
-  `rechercher` (question libre, filtre de dates et de locuteur), `transcription` (texte brut d'une période),
-  `journees` (jours disponibles).
-- **infra/compose/** : le `compose.yml` des quatre services et les scripts d'installation.
+- **transcriber/**: takes each audio file once it is stable (size unchanged for 5 min, empty files ignored),
+  transcribes it, assigns speakers and recognises known voices (samples in `data/voices/<name>/`).
+  Handles recordings split into chunks (`YYYY-MM-DD_HH-MM-SS N.m4a`) to date each chunk.
+- **rag/**: indexes the transcripts into Postgres and exposes three MCP tools:
+  `search` (free-form query, date and speaker filters), `transcript` (raw text of a period),
+  `days` (available days).
+- **infra/compose/**: the `compose.yml` for the four services and the install scripts.
 
-## Installation
+Recordings are assumed to be in French, in the Europe/Paris time zone: Whisper language (`language="fr"`
+in `transcriber/transcriber.py`), Postgres text search configuration (`'french'` in
+`rag/migrations/001_init.sql` and `rag/rag.py`) and session time zone (`rag/rag.py`). Change them there
+for another language or zone.
 
-Prérequis : Docker avec Compose, et [Tailscale](https://tailscale.com) sur la machine et le téléphone.
+## Install
+
+Requirements: Docker with Compose, and [Tailscale](https://tailscale.com) on the machine and the phone.
 
 ```bash
 cd infra/compose
-./gen-password.sh        # crée secrets/ : identifiant WebDAV, mot de passe Postgres, jeton MCP
-touch secrets/hf-token   # y coller un jeton Hugging Face pour pyannote (vide = pas de locuteurs)
+./gen-password.sh        # creates secrets/: WebDAV login, Postgres password, MCP token
+touch secrets/hf-token   # paste a Hugging Face token for pyannote into it (empty = no speakers)
 docker compose up -d --build
-./mcp-register.sh        # déclare le serveur MCP « capte » dans Claude Code
+./mcp-register.sh        # registers the "bigbro" MCP server in Claude Code
 ```
 
-Dans l'app d'enregistrement, configurer l'envoi WebDAV vers `http://<nom-tailscale-de-la-machine>:8090/`
-avec l'identifiant de `secrets/webdav-password.txt`.
+In the recording app, set the WebDAV upload to `http://<tailscale-name-of-the-machine>:8090/`
+with the login from `secrets/webdav-password.txt`.
 
 ## Tests
 
@@ -46,8 +51,8 @@ docker run --rm -v "$PWD/transcriber":/t -w /t --entrypoint python compose-trans
 docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.py
 ```
 
-## Données et vie privée
+## Data and privacy
 
-`data/` (audio, transcriptions, empreintes de voix) et `infra/compose/secrets/` ne sont **jamais** versionnés.
-Enregistrer d'autres personnes est encadré par la loi : informez les personnes enregistrées
-et vérifiez ce qui s'applique chez vous avant tout usage.
+`data/` (audio, transcripts, voice samples) and `infra/compose/secrets/` are **never** committed.
+Recording other people is regulated by law: inform the people you record
+and check what applies where you live before any use.

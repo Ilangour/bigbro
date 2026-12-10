@@ -3,9 +3,9 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 HF_HOME=/mod
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-deps --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
-# Utilisateur non-root, même uid que le transcriber (ils partagent le volume /models).
-RUN useradd --uid 1000 --create-home capte
+# Non-root user, same uid as the transcriber (they share the /models volume).
+RUN useradd --uid 1000 --create-home bigbro
 COPY rag.py test_rag.py ./
 COPY migrations ./migrations
-USER capte
+USER bigbro
 CMD ["python", "rag.py"]

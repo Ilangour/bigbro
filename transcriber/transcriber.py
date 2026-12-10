@@ -1,5 +1,5 @@
-"""Capte : transcrit (faster-whisper) et attribue les locuteurs (pyannote) pour
-chaque enregistrement stable de data/inbox. Un fichier à la fois."""
+"""BigBro: transcribes (faster-whisper) and assigns speakers (pyannote) for each
+stable recording in data/inbox. One file at a time."""
 import json
 import logging
 import os
@@ -10,29 +10,29 @@ from pathlib import Path
 
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 INBOX, OUT, DONE, FAILED = DATA / "inbox", DATA / "transcripts", DATA / "done", DATA / "failed"
-VOICES = DATA / "voices"  # voices/<nom>/*.m4a : échantillons où <nom> parle seul
-# ponytail: seuil de similarité cosinus fixé à la main ; à recalibrer sur de vraies journées.
+VOICES = DATA / "voices"  # voices/<name>/*.m4a: samples where <name> speaks alone
+# ponytail: cosine similarity threshold set by hand; recalibrate on real days.
 VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", "0.6"))
-# Sensibilité du filtre de silence Silero (défaut faster-whisper 0.5) : plus bas = garde la voix faible
-# (téléphone en poche, voix basse), au prix de quelques hallucinations possibles sur du bruit.
+# Sensitivity of the Silero silence filter (faster-whisper default 0.5): lower = keeps faint voices
+# (phone in a pocket, low voice), at the cost of a few possible hallucinations on noise.
 VAD_THRESHOLD = float(os.environ.get("VAD_THRESHOLD", "0.35"))
 TOKEN_FILE = Path(os.environ.get("HF_TOKEN_FILE", "/run/secrets/hf-token"))
-THREADS = int(os.environ.get("THREADS", "6"))  # 6 des 16 cœurs : le PC reste utilisable
+THREADS = int(os.environ.get("THREADS", "6"))  # leaves cores free so the machine stays usable
 WHISPER_MODEL = "large-v3-turbo"
 DIAR_MODEL = "pyannote/speaker-diarization-community-1"
 AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".ogg", ".opus"}
 POLL_S = 30
-SPLIT_S = int(os.environ.get("SPLIT_S", 1800))  # durée d'un morceau Audio Memos
-STABLE_S = 300  # l'iPhone peut suspendre un envoi en arrière-plan : on attend 5 min sans changement
+SPLIT_S = int(os.environ.get("SPLIT_S", 1800))  # duration of one Audio Memos chunk
+STABLE_S = 300  # the iPhone may suspend a background upload: wait 5 min without change
 
 log = logging.getLogger("transcriber")
 
 
 def assign_speakers(segments, turns):
-    """Donne à chaque segment le locuteur dont les tours de parole (start, end, speaker)
-    recouvrent le plus son intervalle ; None si aucun recouvrement."""
-    # ponytail: un seul locuteur par segment Whisper (jusqu'à ~30 s). Si deux personnes se
-    # répondent dans un même segment, passer à word_timestamps=True et attribuer par mot.
+    """Gives each segment the speaker whose speech turns (start, end, speaker) overlap its
+    interval the most; None if there is no overlap."""
+    # ponytail: a single speaker per Whisper segment (up to ~30 s). If two people answer each
+    # other within one segment, switch to word_timestamps=True and assign per word.
     for seg in segments:
         overlap = {}
         for start, end, speaker in turns:
@@ -44,8 +44,8 @@ def assign_speakers(segments, turns):
 
 
 def name_speakers(labels, embeddings, voices, threshold):
-    """Pour chaque locuteur du fichier, la voix connue la plus proche (similarité cosinus)
-    si elle dépasse le seuil. Renvoie {label: (nom ou None, similarité ou None)}."""
+    """For each speaker in the file, the closest known voice (cosine similarity) if it
+    reaches the threshold. Returns {label: (name or None, similarity or None)}."""
     import numpy as np
     names = {}
     for label, emb in zip(labels, embeddings):
@@ -66,8 +66,8 @@ def diarize(diarizer, audio):
 
 
 def load_voices(diarizer):
-    """Empreinte moyenne (normalisée) de chaque voix connue, à partir de ses échantillons.
-    Dans chaque échantillon, on garde le locuteur qui parle le plus longtemps."""
+    """Mean (normalised) embedding of each known voice, from its samples.
+    In each sample, the speaker who talks the longest is kept."""
     import numpy as np
     from faster_whisper import decode_audio
     voices = {}
@@ -84,39 +84,39 @@ def load_voices(diarizer):
         if embs:
             ref = np.mean(embs, axis=0)
             voices[folder.name] = ref / np.linalg.norm(ref)
-            log.info("Voix connue : %s (%d échantillon(s))", folder.name, len(embs))
+            log.info("Known voice: %s (%d sample(s))", folder.name, len(embs))
     return voices
 
 
 def started_at(path):
-    """Date de début déduite du nom, sinon None.
-    « 2026-12-08_09-08-36 15.m4a » = 15e morceau d'un mémo scindé : début du mémo + 14 × SPLIT_S."""
+    """Start time deduced from the name, else None.
+    "2026-12-08_09-08-36 15.m4a" = 15th chunk of a split memo: memo start + 14 × SPLIT_S."""
     try:
         start = datetime.strptime(path.stem[:19], "%Y-%m-%d_%H-%M-%S")
     except ValueError:
         return None
     part = path.stem[19:].strip()
-    # ponytail: suppose des morceaux de durée fixe (réglage « Scinder » d'Audio Memos), à changer si le réglage change
+    # ponytail: assumes fixed-length chunks (Audio Memos "Split" setting), change if the setting changes
     return start + timedelta(seconds=(int(part) - 1) * SPLIT_S) if part.isdigit() else start
 
 
 def load_diarizer():
-    """Pipeline pyannote, ou None (avec la raison dans les logs) si jeton absent ou refusé."""
+    """Pipeline pyannote, or None (with the reason in the logs) if the token is missing or rejected."""
     jeton = TOKEN_FILE.read_text().strip() if TOKEN_FILE.is_file() else ""
     if not jeton:
-        log.warning("PAS DE DIARISATION : jeton Hugging Face absent ou vide (%s). "
-                    "Transcription sans locuteurs (speaker = null).", TOKEN_FILE)
+        log.warning("NO DIARIZATION: Hugging Face token missing or empty (%s). "
+                    "Transcribing without speakers (speaker = null).", TOKEN_FILE)
         return None
     try:
         import torch
         from pyannote.audio import Pipeline
         torch.set_num_threads(THREADS)
         pipeline = Pipeline.from_pretrained(DIAR_MODEL, token=jeton)
-        log.info("Diarisation prête : %s", DIAR_MODEL)
+        log.info("Diarization ready: %s", DIAR_MODEL)
         return pipeline
-    except Exception as e:  # jeton invalide, conditions du modèle non acceptées, réseau…
-        log.error("PAS DE DIARISATION : chargement de %s impossible (%s: %s). "
-                  "Transcription sans locuteurs.", DIAR_MODEL, type(e).__name__, e)
+    except Exception as e:  # invalid token, model terms not accepted, network…
+        log.error("NO DIARIZATION: could not load %s (%s: %s). "
+                  "Transcribing without speakers.", DIAR_MODEL, type(e).__name__, e)
         return None
 
 
@@ -124,12 +124,12 @@ def process(path, whisper, diarizer, voices):
     from faster_whisper import decode_audio
 
     t0 = time.monotonic()
-    audio = decode_audio(str(path), sampling_rate=16000)  # décodé une seule fois, pour les deux modèles
+    audio = decode_audio(str(path), sampling_rate=16000)  # decoded only once, for both models
     found, info = whisper.transcribe(audio, language="fr", vad_filter=True,
                                       vad_parameters={"threshold": VAD_THRESHOLD},
-                                      condition_on_previous_text=False)  # évite les boucles « Merci. Merci. Merci. »
+                                      condition_on_previous_text=False)  # avoids "Merci. Merci. Merci." loops
     segments = [{"start": round(s.start, 2), "end": round(s.end, 2), "speaker": None, "text": s.text.strip()}
-                for s in found if any(c.isalnum() for c in s.text)]  # « ... » = bruit pris pour de la parole
+                for s in found if any(c.isalnum() for c in s.text)]  # "..." = noise taken for speech
     t1 = time.monotonic()
 
     speakers = {}
@@ -137,12 +137,12 @@ def process(path, whisper, diarizer, voices):
         result = diarize(diarizer, audio)
         labels = result.speaker_diarization.labels()
         names = name_speakers(labels, result.speaker_embeddings, voices, VOICE_THRESHOLD)
-        # Empreinte gardée dans le JSON : permettra de reconnaître après coup des voix ajoutées plus tard.
+        # Embedding kept in the JSON: lets voices added later be recognised after the fact.
         speakers = {label: {"name": names[label][0],
                             "similarity": None if names[label][1] is None else round(names[label][1], 3),
                             "embedding": [round(float(x), 5) for x in emb]}
                     for label, emb in zip(labels, result.speaker_embeddings)}
-        # « exclusive » = sans chevauchement de locuteurs : prévu par pyannote pour l'alignement avec un texte
+        # "exclusive" = no overlapping speakers: meant by pyannote for alignment with a text
         turns = [(turn.start, turn.end, names.get(speaker, (None,))[0] or speaker)
                  for turn, _, speaker in result.exclusive_speaker_diarization.itertracks(yield_label=True)]
         assign_speakers(segments, turns)
@@ -161,12 +161,12 @@ def process(path, whisper, diarizer, voices):
         "speakers": speakers,
         "segments": segments,
     }, ensure_ascii=False, indent=2))
-    base = start or datetime.min  # nom non daté : l'heure affichée est l'offset dans le fichier
+    base = start or datetime.min  # undated name: the time shown is the offset in the file
     (OUT / f"{path.stem}.txt").write_text("".join(
         f"[{base + timedelta(seconds=s['start']):%H:%M:%S}] {s['speaker'] or '?'} : {s['text']}\n" for s in segments))
-    log.info("%s : %.0f s d'audio, transcription %.1f s (x%.2f), diarisation %s, %d segments",
+    log.info("%s: %.0f s of audio, transcription %.1f s (x%.2f), diarization %s, %d segments",
              path.name, info.duration, t1 - t0, (t1 - t0) / max(info.duration, 1e-9),
-             f"{t2 - t1:.1f} s (x{(t2 - t1) / max(info.duration, 1e-9):.2f})" if diarizer else "non faite",
+             f"{t2 - t1:.1f} s (x{(t2 - t1) / max(info.duration, 1e-9):.2f})" if diarizer else "skipped",
              len(segments))
 
 
@@ -174,37 +174,37 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     os.nice(10)
     from faster_whisper import WhisperModel
-    logging.getLogger("httpx").setLevel(logging.WARNING)  # sinon une ligne par requête de téléchargement
-    log.info("Chargement de %s (CPU, int8, %d threads)…", WHISPER_MODEL, THREADS)
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # otherwise one line per download request
+    log.info("Loading %s (CPU, int8, %d threads)…", WHISPER_MODEL, THREADS)
     whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=THREADS)
     diarizer = load_diarizer()
     voices = load_voices(diarizer) if diarizer else {}
-    log.info("Surveillance de %s toutes les %d s", INBOX, POLL_S)
+    log.info("Watching %s every %d s", INBOX, POLL_S)
 
-    sizes = {}  # taille vue au sondage précédent
+    sizes = {}  # size seen at the previous poll
     while True:
         for path in sorted(INBOX.iterdir()):
             if path.suffix.lower() not in AUDIO_EXT or path.name.startswith("."):
                 continue
             st = path.stat()
-            # fichier vide = envoi commencé mais pas encore de données : on n'y touche jamais
+            # empty file = upload started but no data yet: never touched
             if st.st_size == 0 or sizes.get(path.name) != st.st_size or time.time() - st.st_mtime < STABLE_S:
-                sizes[path.name] = st.st_size  # encore en cours d'envoi : on revoit au prochain tour
+                sizes[path.name] = st.st_size  # still uploading: look again next round
                 continue
             sizes.pop(path.name)
-            if not diarizer:  # le jeton peut arriver après le démarrage
+            if not diarizer:  # the token may arrive after startup
                 diarizer = load_diarizer()
                 voices = load_voices(diarizer) if diarizer else {}
             try:
                 process(path, whisper, diarizer, voices)
                 dest = DONE
             except Exception as e:
-                log.exception("Échec sur %s", path.name)
+                log.exception("Failed on %s", path.name)
                 dest = FAILED
                 dest.mkdir(parents=True, exist_ok=True)
                 (dest / f"{path.name}.error.txt").write_text(f"{type(e).__name__}: {e}\n")
             dest.mkdir(parents=True, exist_ok=True)
-            shutil.move(path, dest / path.name)  # jamais de suppression
+            shutil.move(path, dest / path.name)  # never deleted
         time.sleep(POLL_S)
 
 

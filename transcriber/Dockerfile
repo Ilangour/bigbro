@@ -3,8 +3,8 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 HF_HOME=/mod
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-deps --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
-# Utilisateur non-root ; /models lui appartient pour que le volume nommé hérite des droits.
-RUN useradd --uid 1000 --create-home capte && mkdir /models && chown capte /models
+# Non-root user; it owns /models so that the named volume inherits the permissions.
+RUN useradd --uid 1000 --create-home bigbro && mkdir /models && chown bigbro /models
 COPY transcriber.py test_assign.py ./
-USER capte
+USER bigbro
 CMD ["python", "transcriber.py"]

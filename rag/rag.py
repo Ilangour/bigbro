@@ -1,6 +1,6 @@
-"""Capte RAG : indexe data/transcripts dans Postgres (plein texte + pgvector) et sert la
-recherche par MCP (HTTP + jeton Bearer). Un seul processus : un fil indexeur + le serveur.
-Le serveur ne fait que retrouver les passages ; c'est Claude qui rédige les réponses."""
+"""BigBro RAG: indexes data/transcripts into Postgres (full text + pgvector) and serves
+search over MCP (HTTP + Bearer token). A single process: one indexer thread + the server.
+The server only retrieves passages; Claude writes the answers."""
 import hmac
 import json
 import logging
@@ -16,25 +16,25 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 TRANSCRIPTS = Path(os.environ.get("TRANSCRIPTS_DIR", "/data/transcripts"))
 MIGRATIONS = Path(__file__).parent / "migrations"
-MODEL = "BAAI/bge-m3"  # dense, 1024 dimensions (= vector(1024) dans la migration)
+MODEL = "BAAI/bge-m3"  # dense, 1024 dimensions (= vector(1024) in the migration)
 MODEL_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
 THREADS = int(os.environ.get("THREADS", "4"))
-WINDOW_S = 60    # durée maximale d'un passage
+WINDOW_S = 60    # maximum duration of a passage
 POLL_S = 30
-RRF_K = 60       # constante habituelle de la fusion RRF
-MAX_CHARS = 40_000  # plafond de transcription() : ~12 000 jetons, sous la limite MCP de Claude Code
+RRF_K = 60       # usual RRF fusion constant
+MAX_CHARS = 40_000  # cap for transcript(): ~12,000 tokens, under Claude Code's MCP limit
 TS = "YYYY-MM-DD HH24:MI:SS"
 
 log = logging.getLogger("rag")
 
 
-# --- Logique pure (testée par test_rag.py) -----------------------------------------------
+# --- Pure logic (tested by test_rag.py) --------------------------------------------------
 
 def build_passages(segments, started_at, window_s=WINDOW_S):
-    """Regroupe des segments consécutifs en fenêtres d'au plus window_s secondes (un segment
-    plus long forme un passage à lui seul). Renvoie [{start_at, end_at, speakers, text}]."""
-    # ponytail: fenêtres sans recouvrement ; si une idée coupée entre deux passages se
-    # retrouve mal, faire chevaucher les fenêtres d'un ou deux segments.
+    """Groups consecutive segments into windows of at most window_s seconds (a longer
+    segment forms a passage on its own). Returns [{start_at, end_at, speakers, text}]."""
+    # ponytail: non-overlapping windows; if an idea split between two passages is hard to
+    # find, overlap the windows by one or two segments.
     groups, cur = [], []
     for seg in segments:
         if cur and seg["end"] - cur[0]["start"] > window_s:
@@ -46,9 +46,9 @@ def build_passages(segments, started_at, window_s=WINDOW_S):
     passages = []
     for group in groups:
         start_at = started_at + timedelta(seconds=group[0]["start"])
-        turns = []  # tours de parole : segments consécutifs du même locuteur fusionnés
+        turns = []  # speech turns: consecutive segments from the same speaker, merged
         for seg in group:
-            who = seg.get("speaker") or "inconnu"
+            who = seg.get("speaker") or "unknown"
             if turns and turns[-1][0] == who:
                 turns[-1][1].append(seg["text"].strip())
             else:
@@ -63,8 +63,8 @@ def build_passages(segments, started_at, window_s=WINDOW_S):
 
 
 def rrf(rankings, k=RRF_K):
-    """Fusion RRF : chaque classement (liste d'ids, meilleur d'abord) donne 1/(k+rang) à ses
-    ids. Renvoie [(id, score)] du meilleur au moins bon."""
+    """RRF fusion: each ranking (list of ids, best first) gives 1/(k+rank) to its ids.
+    Returns [(id, score)] from best to worst."""
     scores = {}
     for ranking in rankings:
         for rank, id_ in enumerate(ranking, 1):
@@ -73,27 +73,27 @@ def rrf(rankings, k=RRF_K):
 
 
 def parse_when(value, end=False):
-    """'2026-12-07' ou '2026-12-07T09:30' (heure de Paris). Une date seule en borne de fin
-    couvre la journée entière."""
+    """'2026-12-07' or '2026-12-07T09:30' (Paris time). A bare date as the end bound covers
+    the whole day."""
     if not value:
         return None
     try:
         when = datetime.fromisoformat(value.strip())
     except ValueError:
-        raise ToolError(f"Date invalide « {value} » : attendu « 2026-12-07 » ou « 2026-12-07T09:30 » "
-                        "(heure de Paris).") from None
+        raise ToolError(f"Invalid date '{value}': expected '2026-12-07' or '2026-12-07T09:30' "
+                        "(Paris time).") from None
     return when + timedelta(days=1) if end and len(value.strip()) <= 10 else when
 
 
-# --- Base et modèle ----------------------------------------------------------------------
+# --- Database and model ------------------------------------------------------------------
 
 def db():
-    # ponytail: une connexion par opération, sans pool : largement suffisant pour un seul
-    # utilisateur ; passer à psycopg_pool si les appels se multiplient.
+    # ponytail: one connection per operation, no pool: plenty for a single user; switch to
+    # psycopg_pool if calls multiply.
     return psycopg.connect(
-        host=os.environ.get("DB_HOST", "db"), dbname="capte", user="capte",
+        host=os.environ.get("DB_HOST", "db"), dbname="bigbro", user="bigbro",
         password=Path(os.environ["DB_PASSWORD_FILE"]).read_text().strip(),
-        options="-c timezone=Europe/Paris",  # les dates sans fuseau sont en heure de Paris
+        options="-c timezone=Europe/Paris",  # dates without a zone are in Paris time
     )
 
 
@@ -106,11 +106,11 @@ def migrate():
             if path.name not in done:
                 conn.execute(path.read_text())
                 conn.execute("INSERT INTO schema_migrations (version) VALUES (%s)", (path.name,))
-                log.info("migration appliquée : %s", path.name)
+                log.info("migration applied: %s", path.name)
 
 
 _model = None
-_model_lock = threading.Lock()  # un seul calcul à la fois (indexeur et recherches partagent le modèle)
+_model_lock = threading.Lock()  # one computation at a time (indexer and searches share the model)
 
 
 def embed(texts):
@@ -124,19 +124,19 @@ def embed(texts):
         return _model.encode(texts, normalize_embeddings=True, batch_size=8, show_progress_bar=False).tolist()
 
 
-# --- Indexation --------------------------------------------------------------------------
+# --- Indexing ----------------------------------------------------------------------------
 
 def index_file(path, mtime):
-    """(Ré)indexe un JSON du transcriber : tout ce qui le concerne est remplacé en une transaction."""
+    """(Re)indexes one transcriber JSON: everything about it is replaced in one transaction."""
     doc = json.loads(path.read_text())
     started_at = datetime.fromisoformat(doc["started_at"])
     segments = [s for s in doc["segments"] if s["text"].strip()]
     passages = build_passages(segments, started_at)
     vectors = []
-    for i in range(0, len(passages), 8):  # par lots : une recherche peut passer entre deux
+    for i in range(0, len(passages), 8):  # in batches: a search can slip in between two
         vectors += embed([p["text"] for p in passages[i:i + 8]])
     with db() as conn, conn.cursor() as cur:
-        cur.execute("DELETE FROM files WHERE name = %s", (path.name,))  # cascade : segments, passages
+        cur.execute("DELETE FROM files WHERE name = %s", (path.name,))  # cascade: segments, passages
         cur.execute("INSERT INTO files (name, mtime, started_at, audio_seconds) VALUES (%s, %s, %s, %s)",
                     (path.name, mtime, started_at, doc.get("audio_seconds")))
         cur.executemany(
@@ -152,10 +152,10 @@ def index_file(path, mtime):
 
 
 def indexer():
-    unreadable = {}  # nom -> mtime déjà signalé illisible (on ne répète pas l'erreur toutes les 30 s)
+    unreadable = {}  # name -> mtime already reported unreadable (no repeating the error every 30 s)
     while True:
         try:
-            embed(["."])  # charge le modèle (téléchargé au premier démarrage)
+            embed(["."])  # loads the model (downloaded on first start)
             with db() as conn:
                 known = dict(conn.execute("SELECT name, mtime FROM files").fetchall())
             present = {p.name: p for p in TRANSCRIPTS.glob("*.json")}
@@ -167,128 +167,129 @@ def indexer():
                 try:
                     n_seg, n_pas = index_file(path, mtime)
                 except (ValueError, KeyError, TypeError, AttributeError, OSError):
-                    # JSON illisible ou en cours d'écriture : réessayé dès que son mtime change.
-                    log.exception("transcription illisible, ignorée : %s", name)
+                    # JSON unreadable or still being written: retried as soon as its mtime changes.
+                    log.exception("unreadable transcript, skipped: %s", name)
                     unreadable[name] = mtime
                     continue
-                log.info("indexé %s : %d segments, %d passages en %.1f s", name, n_seg, n_pas, time.monotonic() - t0)
+                log.info("indexed %s: %d segments, %d passages in %.1f s", name, n_seg, n_pas, time.monotonic() - t0)
             gone = sorted(known.keys() - present.keys())
             if gone:
                 with db() as conn:
                     conn.execute("DELETE FROM files WHERE name = ANY(%s)", (gone,))
-                log.info("retiré de l'index (fichier disparu) : %s", ", ".join(gone))
+                log.info("removed from the index (file gone): %s", ", ".join(gone))
         except Exception:
-            log.exception("indexeur : erreur, nouvel essai dans %d s", POLL_S)
+            log.exception("indexer: error, retrying in %d s", POLL_S)
         time.sleep(POLL_S)
 
 
-# --- Outils MCP --------------------------------------------------------------------------
+# --- MCP tools ---------------------------------------------------------------------------
 
-mcp = MCPServer("capte", instructions=(
-    "Capte : transcriptions horodatées de ce qu'Ilan dit et entend au quotidien (enregistrements "
-    "de son iPhone, avec les locuteurs). Sers-t'en dès qu'une question porte sur ce qui a été dit, "
-    "entendu ou décidé à l'oral. Les dates sont en heure de Paris. Les outils renvoient des "
-    "extraits bruts (la transcription automatique peut contenir des erreurs) : à toi de rédiger "
-    "la réponse en citant la date et l'heure."))
+mcp = MCPServer("bigbro", instructions=(
+    "BigBro: timestamped transcripts of what the user says and hears day to day (recordings "
+    "from their iPhone, with speakers). Use it whenever a question is about what was said, "
+    "heard or decided out loud. Dates are in Paris time. The tools return raw excerpts "
+    "(automatic transcription may contain errors): it is up to you to write the answer, "
+    "quoting the date and time."))
 
-PASSAGE_FILTER = """(%(depuis)s::timestamptz IS NULL OR end_at >= %(depuis)s::timestamptz)
-    AND (%(jusqu_a)s::timestamptz IS NULL OR start_at < %(jusqu_a)s::timestamptz)
-    AND (%(locuteur)s::text IS NULL OR lower(%(locuteur)s::text) = ANY(lower(speakers::text)::text[]))"""
+PASSAGE_FILTER = """(%(since)s::timestamptz IS NULL OR end_at >= %(since)s::timestamptz)
+    AND (%(until)s::timestamptz IS NULL OR start_at < %(until)s::timestamptz)
+    AND (%(speaker)s::text IS NULL OR lower(%(speaker)s::text) = ANY(lower(speakers::text)::text[]))"""
 
 
 @mcp.tool()
-def rechercher(question: str, depuis: str | None = None, jusqu_a: str | None = None,
-               locuteur: str | None = None, limite: int = 15) -> dict:
-    """Retrouve dans les transcriptions les passages (environ une minute chacun) qui parlent
-    d'un sujet. À utiliser pour toute question du type « qu'est-ce qui a été dit sur… »,
-    « quand ai-je parlé de… », « qui a dit que… ». Recherche hybride : par le sens et par les mots.
+def search(query: str, since: str | None = None, until: str | None = None,
+           speaker: str | None = None, limit: int = 15) -> dict:
+    """Finds the transcript passages (about one minute each) that talk about a topic. Use it
+    for any question like "what was said about…", "when did I talk about…", "who said that…".
+    Hybrid search: by meaning and by words.
 
-    question : le sujet, en français, en langage naturel ou en mots-clés.
-    depuis / jusqu_a : bornes optionnelles, heure de Paris, « 2026-12-07 » ou « 2026-12-07T14:30 »
-        (une date seule en jusqu_a inclut toute la journée).
-    locuteur : ne garder que les passages où cette personne parle (ex. « ilan », « SPEAKER_01 »).
-    limite : nombre maximal de passages (15 par défaut, 50 au plus).
-    Renvoie les passages du plus pertinent au moins pertinent : début, fin, locuteurs, texte,
-    fichier source, score (fusion RRF, utile seulement pour comparer les passages entre eux)."""
-    limite = max(1, min(limite, 50))
-    params = {"q": question, "vec": str(embed([question])[0]), "n": limite * 4, "locuteur": locuteur or None,
-              "depuis": parse_when(depuis), "jusqu_a": parse_when(jusqu_a, end=True)}
+    query: the topic, in natural language or keywords, ideally in the language of the
+        transcripts (the word search uses the French text search configuration).
+    since / until: optional bounds, Paris time, "2026-12-07" or "2026-12-07T14:30"
+        (a bare date as until includes the whole day).
+    speaker: keep only passages where this person speaks (e.g. "alice", "SPEAKER_01").
+    limit: maximum number of passages (15 by default, 50 at most).
+    Returns passages from most to least relevant: start, end, speakers, text, source file,
+    score (RRF fusion, only useful to compare passages with each other)."""
+    limit = max(1, min(limit, 50))
+    params = {"q": query, "vec": str(embed([query])[0]), "n": limit * 4, "speaker": speaker or None,
+              "since": parse_when(since), "until": parse_when(until, end=True)}
     with db() as conn:
-        # Natif pgvector >= 0.8 : continue le parcours de l'index quand les filtres écartent des voisins.
+        # Native in pgvector >= 0.8: keeps scanning the index when filters discard neighbours.
         conn.execute("SET hnsw.iterative_scan = relaxed_order")
         by_meaning = [r[0] for r in conn.execute(
             f"SELECT id FROM passages WHERE {PASSAGE_FILTER} ORDER BY embedding <=> %(vec)s::vector LIMIT %(n)s",
             params)]
-        # ponytail: classement par mots sans pondération par rareté (ts_rank_cd n'a pas d'IDF, et la
-        # liste de mots vides 'french' est courte : « le », « comment » comptent). D'abord les passages
-        # qui contiennent tous les mots (ET), puis ceux qui en contiennent certains (OU), sinon une
-        # question en langage naturel ne trouve rien. Effet de bord : « -mot » n'exclut pas vraiment.
-        # Si la base grossit et que ce classement bruite : extension BM25 (ParadeDB pg_search).
+        # ponytail: word ranking without rarity weighting (ts_rank_cd has no IDF, and the 'french'
+        # stop word list is short: "le", "comment" count). First the passages containing all the
+        # words (AND), then those containing some (OR), otherwise a natural-language question
+        # finds nothing. Side effect: "-word" does not really exclude.
+        # If the database grows and this ranking gets noisy: BM25 extension (ParadeDB pg_search).
         by_words = [r[0] for r in conn.execute(
             f"""WITH q AS (SELECT websearch_to_tsquery('french', %(q)s) AS all_words),
                      qq AS (SELECT all_words, replace(all_words::text, ' & ', ' | ')::tsquery AS any_word FROM q)
                 SELECT id FROM passages, qq WHERE tsv @@ any_word AND {PASSAGE_FILTER}
                 ORDER BY (tsv @@ all_words) DESC, ts_rank_cd(tsv, any_word) DESC, id LIMIT %(n)s""", params)]
-        fused = rrf([by_meaning, by_words])[:limite]
+        fused = rrf([by_meaning, by_words])[:limit]
         rows = {r[0]: r[1:] for r in conn.execute(
             f"SELECT id, to_char(start_at, '{TS}'), to_char(end_at, '{TS}'), speakers, text, file "
             "FROM passages WHERE id = ANY(%s)", ([i for i, _ in fused],))}
     return {"passages": [
-        {"debut": rows[i][0], "fin": rows[i][1], "locuteurs": rows[i][2], "texte": rows[i][3],
-         "fichier": rows[i][4], "score": round(score, 4)} for i, score in fused]}
+        {"start": rows[i][0], "end": rows[i][1], "speakers": rows[i][2], "text": rows[i][3],
+         "file": rows[i][4], "score": round(score, 4)} for i, score in fused]}
 
 
 @mcp.tool()
-def transcription(depuis: str, jusqu_a: str, locuteur: str | None = None) -> dict:
-    """Renvoie la transcription brute, dans l'ordre chronologique, de tout ce qui a été dit sur
-    un intervalle de temps. À utiliser pour résumer ou relire une période (« résume ma matinée »,
-    « que s'est-il dit entre 14 h et 15 h »), pas pour chercher un sujet (voir rechercher).
+def transcript(since: str, until: str, speaker: str | None = None) -> dict:
+    """Returns the raw transcript, in chronological order, of everything that was said over a
+    time range. Use it to summarise or re-read a period ("summarise my morning", "what was
+    said between 2 pm and 3 pm"), not to look for a topic (see search).
 
-    depuis / jusqu_a : bornes obligatoires, heure de Paris, « 2026-12-07 » ou « 2026-12-07T09:00 »
-        (une date seule en jusqu_a inclut toute la journée).
-    locuteur : ne garder que les paroles de cette personne.
-    Renvoie une ligne par segment : « [date heure] locuteur : texte ». Si « tronque » est vrai, la
-    période dépasse la taille maximale : rappeler l'outil avec depuis = « reprendre_depuis »."""
+    since / until: required bounds, Paris time, "2026-12-07" or "2026-12-07T09:00"
+        (a bare date as until includes the whole day).
+    speaker: keep only what this person said.
+    Returns one line per segment: "[date time] speaker : text". If "truncated" is true, the
+    period exceeds the maximum size: call the tool again with since = "resume_from"."""
     with db() as conn:
         rows = conn.execute(
-            f"""SELECT to_char(start_at, '{TS}'), coalesce(speaker, 'inconnu'), text FROM segments
-                WHERE start_at >= %(depuis)s::timestamptz AND start_at < %(jusqu_a)s::timestamptz
-                  AND (%(locuteur)s::text IS NULL OR lower(speaker) = lower(%(locuteur)s::text))
+            f"""SELECT to_char(start_at, '{TS}'), coalesce(speaker, 'unknown'), text FROM segments
+                WHERE start_at >= %(since)s::timestamptz AND start_at < %(until)s::timestamptz
+                  AND (%(speaker)s::text IS NULL OR lower(speaker) = lower(%(speaker)s::text))
                 ORDER BY start_at, id""",
-            {"depuis": parse_when(depuis), "jusqu_a": parse_when(jusqu_a, end=True),
-             "locuteur": locuteur or None}).fetchall()
+            {"since": parse_when(since), "until": parse_when(until, end=True),
+             "speaker": speaker or None}).fetchall()
     lines, size, resume = [], 0, None
-    for start, speaker, text in rows:
-        line = f"[{start}] {speaker} : {text}"
+    for start, who, text in rows:
+        line = f"[{start}] {who} : {text}"
         if lines and size + len(line) > MAX_CHARS:
             resume = start.replace(" ", "T")
             break
         lines.append(line)
         size += len(line) + 1
-    return {"segments": len(lines), "segments_total": len(rows), "tronque": resume is not None,
-            "reprendre_depuis": resume, "texte": "\n".join(lines)}
+    return {"segments": len(lines), "segments_total": len(rows), "truncated": resume is not None,
+            "resume_from": resume, "text": "\n".join(lines)}
 
 
 @mcp.tool()
-def journees() -> dict:
-    """Liste les jours pour lesquels il existe des enregistrements, avec pour chacun la première
-    et la dernière heure de parole, la durée de parole, le nombre de segments et les locuteurs.
-    À utiliser pour savoir ce qui est disponible avant de chercher ou de résumer une période."""
+def days() -> dict:
+    """Lists the days for which recordings exist, each with the first and last time of
+    speech, the speech duration, the number of segments and the speakers. Use it to know
+    what is available before searching or summarising a period."""
     with db() as conn:
         rows = conn.execute(
             """SELECT to_char(date_trunc('day', start_at), 'YYYY-MM-DD'), to_char(min(start_at), 'HH24:MI'),
                       to_char(max(end_at), 'HH24:MI'), round(sum(extract(epoch FROM end_at - start_at)))::int,
-                      count(*), array_agg(DISTINCT coalesce(speaker, 'inconnu'))
+                      count(*), array_agg(DISTINCT coalesce(speaker, 'unknown'))
                FROM segments GROUP BY 1 ORDER BY 1""").fetchall()
-    return {"journees": [
-        {"jour": r[0], "premiere_parole": r[1], "derniere_parole": r[2], "parole_secondes": r[3],
-         "segments": r[4], "locuteurs": r[5]} for r in rows]}
+    return {"days": [
+        {"day": r[0], "first_speech": r[1], "last_speech": r[2], "speech_seconds": r[3],
+         "segments": r[4], "speakers": r[5]} for r in rows]}
 
 
-# --- Serveur -----------------------------------------------------------------------------
+# --- Server ------------------------------------------------------------------------------
 
 class BearerAuth:
-    """Refuse (401) toute requête HTTP sans le bon jeton « Authorization: Bearer … »."""
+    """Rejects (401) any HTTP request without the right "Authorization: Bearer …" token."""
 
     def __init__(self, app, token):
         self.app, self.expected = app, b"Bearer " + token
@@ -299,22 +300,22 @@ class BearerAuth:
             if not hmac.compare_digest(got, self.expected):
                 await send({"type": "http.response.start", "status": 401,
                             "headers": [(b"www-authenticate", b"Bearer"), (b"content-type", b"text/plain")]})
-                await send({"type": "http.response.body", "body": b"401 : jeton manquant ou invalide\n"})
+                await send({"type": "http.response.body", "body": b"401: missing or invalid token\n"})
                 return
         await self.app(scope, receive, send)
 
 
 def main():
     import uvicorn
-    # force=True : remplace le journal « rich » installé par le SDK mcp ; seuls nos messages sont en INFO.
+    # force=True: replaces the "rich" logger installed by the mcp SDK; only our messages are at INFO.
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s %(message)s", force=True)
     log.setLevel(logging.INFO)
     token = Path(os.environ["MCP_TOKEN_FILE"]).read_bytes().strip()
     if len(token) < 32:
-        raise SystemExit("jeton MCP absent ou trop court : lancer infra/compose/gen-password.sh")
+        raise SystemExit("MCP token missing or too short: run infra/compose/gen-password.sh")
     migrate()
     threading.Thread(target=indexer, daemon=True, name="indexer").start()
-    # Sans état + réponses JSON : pas de session à perdre quand le conteneur redémarre.
+    # Stateless + JSON responses: no session to lose when the container restarts.
     app = mcp.streamable_http_app(stateless_http=True, json_response=True, host="0.0.0.0")
     uvicorn.run(BearerAuth(app, token), host="0.0.0.0", port=8091, log_level="warning")
 

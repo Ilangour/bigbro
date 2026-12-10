@@ -1,6 +1,6 @@
-# Capte : réception des enregistrements audio de l'iPhone (WebDAV).
-# Écoute seulement sur 127.0.0.1 : joignable depuis le tailnet (Tailscale userspace
-# redirige les connexions entrantes vers 127.0.0.1), jamais depuis le réseau local.
+# BigBro: receives the audio recordings from the iPhone (WebDAV).
+# Listens on 127.0.0.1 only: reachable from the tailnet (Tailscale userspace mode
+# forwards incoming connections to 127.0.0.1), never from the local network.
 services:
   webdav:
     image: rclone/rclone:1.71.2
@@ -8,7 +8,7 @@ services:
       serve webdav /data/inbox
       --addr :8080
       --htpasswd /secrets/htpasswd
-      --realm capte
+      --realm bigbro
     user: "${UID:-1000}:${GID:-1000}"
     volumes:
       - ${INBOX_DIR:-../../data/inbox}:/data/inbox
@@ -17,45 +17,45 @@ services:
       - "127.0.0.1:${WEBDAV_PORT:-8090}:8080"
     restart: unless-stopped
 
-  # Transcrit chaque enregistrement stable de data/inbox (faster-whisper + pyannote, CPU).
-  # Aucun port exposé. Le fichier secrets/hf-token doit exister (vide = pas de locuteurs).
+  # Transcribes each stable recording in data/inbox (faster-whisper + pyannote, CPU).
+  # No port exposed. The secrets/hf-token file must exist (empty = no speakers).
   transcriber:
     build: ../../transcriber
     user: "${UID:-1000}:${GID:-1000}"
     environment:
       HF_TOKEN_FILE: /run/secrets/hf-token
       THREADS: "${TRANSCRIBER_THREADS:-6}"
-      PYANNOTE_METRICS_ENABLED: "false"  # pas de télémétrie pyannote
+      PYANNOTE_METRICS_ENABLED: "false"  # no pyannote telemetry
     volumes:
       - ${DATA_DIR:-../../data}:/data
       - ./secrets/hf-token:/run/secrets/hf-token:ro
       - models:/models
     restart: unless-stopped
-    # Plafonds pour ne pas faire ramer le PC (le noyau tue le conteneur au-delà de 6 Go, il redémarre).
+    # Caps so the machine stays responsive (the kernel kills the container above 6 GB, it restarts).
     mem_limit: 6g
-    memswap_limit: 6g  # = mem_limit : le conteneur ne peut pas déborder sur le swap
+    memswap_limit: 6g  # = mem_limit: the container cannot spill into swap
     cpus: "6"
 
-  # Index de recherche (dérivé de data/transcripts, reconstructible). Aucun port publié.
+  # Search index (derived from data/transcripts, can be rebuilt). No port published.
   db:
     image: pgvector/pgvector:0.8.7-pg17-bookworm
     environment:
-      POSTGRES_USER: capte
-      POSTGRES_DB: capte
+      POSTGRES_USER: bigbro
+      POSTGRES_DB: bigbro
       POSTGRES_PASSWORD_FILE: /run/secrets/db-password
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./secrets/db-password:/run/secrets/db-password:ro
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "capte", "-d", "capte"]
+      test: ["CMD", "pg_isready", "-U", "bigbro", "-d", "bigbro"]
       interval: 5s
       retries: 20
     restart: unless-stopped
     mem_limit: 1g
     memswap_limit: 1g
 
-  # Indexe les transcriptions (embeddings bge-m3, CPU) et sert la recherche à Claude Code (MCP).
-  # Seul port publié : 127.0.0.1:8091, protégé par le jeton secrets/mcp-token.
+  # Indexes the transcripts (bge-m3 embeddings, CPU) and serves search to Claude Code (MCP).
+  # Only published port: 127.0.0.1:8091, protected by the secrets/mcp-token token.
   rag:
     build: ../../rag
     user: "${UID:-1000}:${GID:-1000}"
