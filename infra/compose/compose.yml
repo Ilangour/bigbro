@@ -1,6 +1,7 @@
 # BigBro: receives the audio recordings from the iPhone (WebDAV).
-# Listens on 127.0.0.1 only: reachable from the tailnet (Tailscale userspace mode
-# forwards incoming connections to 127.0.0.1), never from the local network.
+# Listens on 127.0.0.1 only, never on the local network. Reachable from the tailnet with
+#   tailscale serve --bg --tcp 8090 tcp://localhost:8090
+# (not needed on Linux in Tailscale userspace mode, which already forwards to 127.0.0.1).
 services:
   webdav:
     image: rclone/rclone:1.71.2

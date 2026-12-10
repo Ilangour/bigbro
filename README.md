@@ -41,6 +41,12 @@ docker compose up -d --build
 ./mcp-register.sh        # registers the "bigbro" MCP server in Claude Code
 ```
 
+The WebDAV port only listens on 127.0.0.1. Expose it to your tailnet (and nothing else) with:
+
+```bash
+tailscale serve --bg --tcp 8090 tcp://localhost:8090   # sudo on Linux; undo with: tailscale serve reset
+```
+
 In the recording app, set the WebDAV upload to `http://<tailscale-name-of-the-machine>:8090/`
 with the login from `secrets/webdav-password.txt`.
 
