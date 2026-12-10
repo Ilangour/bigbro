@@ -3,3 +3,4 @@ data/
 __pycache__/
 reports/
 research_notes/
+infra/ansible/inventory.ini

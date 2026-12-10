@@ -35,6 +35,7 @@ Requirements: Docker with Compose, and [Tailscale](https://tailscale.com) on the
 
 ```bash
 cd infra/compose
+mkdir -p ../../data/inbox  # where recordings arrive
 ./gen-password.sh        # creates secrets/: WebDAV login, Postgres password, MCP token
 touch secrets/hf-token   # paste a Hugging Face token for pyannote into it (empty = no speakers)
 docker compose up -d --build
@@ -49,6 +50,35 @@ tailscale serve --bg --tcp 8090 tcp://localhost:8090   # sudo on Linux; undo wit
 
 In the recording app, set the WebDAV upload to `http://<tailscale-name-of-the-machine>:8090/`
 with the login from `secrets/webdav-password.txt`.
+
+## Install with Ansible
+
+`infra/ansible/site.yml` does all of the above on a fresh Ubuntu 24.04 or Debian 12 server: Docker and
+Tailscale from their official apt repositories, the checkout in `/opt/bigbro`, the secrets, the stack.
+
+```bash
+cd infra/ansible
+cp inventory.example.ini inventory.ini   # set your server and its sudo user
+ansible-playbook -i inventory.ini site.yml -e tailscale_authkey=tskey-auth-...
+```
+
+Without `tailscale_authkey`, Tailscale is installed but not connected: run `tailscale up` and the
+`tailscale serve` command above yourself. The other variables (repository, version, directory, user)
+are at the top of the playbook. It can be run again at any time; existing secrets are kept.
+The WebDAV login is in `/opt/bigbro/infra/compose/secrets/webdav-password.txt` on the server.
+
+## macOS
+
+Not tested on a Mac yet. What should be needed:
+
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/), with its memory limit set to
+  at least 12 GB (the limits in `compose.yml` add up to 11 GB), then the manual install above.
+- The Tailscale app, then the same `tailscale serve` command to expose the WebDAV port.
+- Apple Silicon: the heavy dependencies (torch 2.11.0+cpu, ctranslate2 4.9.2, onnxruntime 1.32.0) have
+  linux/aarch64 wheels, but both `requirements.txt` were compiled for x86_64. If the build fails,
+  recompile them with the command at the top of each `requirements.in`, replacing the platform with
+  `--python-platform aarch64-manylinux_2_28`.
+- Docker on a Mac has no access to the GPU (Metal): everything runs on the CPU, as on Linux.
 
 ## Tests
 

@@ -1,0 +1,150 @@
+---
+# Installs BigBro on Ubuntu 24.04 / Debian 12:
+#   ansible-playbook -i inventory.ini site.yml
+#   ansible-playbook -i inventory.ini site.yml -e tailscale_authkey=tskey-auth-...
+- name: Install BigBro
+  hosts: all
+  become: true
+  vars:
+    bigbro_repo: https://github.com/Ilangour/bigbro.git
+    bigbro_version: main
+    bigbro_dir: /opt/bigbro
+    # Owns the checkout and runs the stack. The containers run as uid 1000, so this must be
+    # the uid 1000 user of the machine (ubuntu, debian, admin… on cloud images).
+    bigbro_user: "{{ ansible_user | default('ubuntu') }}"
+    bigbro_webdav_port: 8090
+    # tailscale_authkey: set it (-e or vault) to join the tailnet and expose WebDAV on it.
+    bigbro_distro: "{{ ansible_facts['distribution'] | lower }}"
+    bigbro_release: "{{ ansible_facts['distribution_release'] }}"
+    bigbro_arch: "{{ 'arm64' if ansible_facts['architecture'] == 'aarch64' else 'amd64' }}"
+    bigbro_compose_dir: "{{ bigbro_dir }}/infra/compose"
+
+  tasks:
+    - name: Install base packages
+      ansible.builtin.apt:
+        name: [acl, ca-certificates, curl, git, openssl]
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Add Docker apt key
+      ansible.builtin.get_url:
+        url: "https://download.docker.com/linux/{{ bigbro_distro }}/gpg"
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+
+    - name: Add Docker apt repository
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb [arch={{ bigbro_arch }} signed-by=/etc/apt/keyrings/docker.asc]
+          https://download.docker.com/linux/{{ bigbro_distro }} {{ bigbro_release }} stable
+        filename: docker
+
+    - name: Add Tailscale apt key
+      ansible.builtin.get_url:
+        url: "https://pkgs.tailscale.com/stable/{{ bigbro_distro }}/{{ bigbro_release }}.noarmor.gpg"
+        dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+        mode: "0644"
+
+    - name: Add Tailscale apt repository
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg]
+          https://pkgs.tailscale.com/stable/{{ bigbro_distro }} {{ bigbro_release }} main
+        filename: tailscale
+
+    - name: Install Docker Engine, the compose plugin and Tailscale
+      ansible.builtin.apt:
+        name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin, tailscale]
+
+    - name: Let the BigBro user run Docker
+      ansible.builtin.user:
+        name: "{{ bigbro_user }}"
+        groups: docker
+        append: true
+
+    - name: Join the tailnet and expose WebDAV on it
+      when: tailscale_authkey is defined
+      block:
+        - name: Check whether Tailscale is connected
+          ansible.builtin.command: tailscale status
+          register: bigbro_ts_status
+          changed_when: false
+          failed_when: false
+
+        - name: Connect Tailscale
+          ansible.builtin.command: tailscale up --authkey={{ tailscale_authkey }}
+          when: bigbro_ts_status.rc != 0
+          changed_when: true
+          no_log: true
+
+        - name: Read the Tailscale serve configuration
+          ansible.builtin.command: tailscale serve status --json
+          register: bigbro_ts_serve
+          changed_when: false
+
+        - name: Forward the WebDAV port from the tailnet to localhost
+          ansible.builtin.command: >-
+            tailscale serve --bg --tcp {{ bigbro_webdav_port }} tcp://localhost:{{ bigbro_webdav_port }}
+          when: ('"' ~ bigbro_webdav_port ~ '"') not in bigbro_ts_serve.stdout
+          changed_when: true
+
+    - name: Create the install directory
+      ansible.builtin.file:
+        path: "{{ bigbro_dir }}"
+        state: directory
+        owner: "{{ bigbro_user }}"
+        mode: "0755"
+
+    - name: Install and start the stack as the BigBro user
+      become: true
+      become_user: "{{ bigbro_user }}"
+      block:
+        - name: Clone the repository
+          ansible.builtin.git:
+            repo: "{{ bigbro_repo }}"
+            dest: "{{ bigbro_dir }}"
+            version: "{{ bigbro_version }}"
+
+        - name: Create the inbox (private data, never world-readable)
+          ansible.builtin.file:
+            path: "{{ bigbro_dir }}/{{ item }}"
+            state: directory
+            mode: "0700"
+          loop: [data, data/inbox]
+
+        - name: Generate the secrets (existing ones are kept)
+          ansible.builtin.command:
+            cmd: ./gen-password.sh
+            chdir: "{{ bigbro_compose_dir }}"
+            creates: "{{ bigbro_compose_dir }}/secrets/mcp-token"
+          no_log: true
+
+        - name: Create an empty Hugging Face token file if absent (empty = no speakers)
+          ansible.builtin.copy:
+            content: ""
+            dest: "{{ bigbro_compose_dir }}/secrets/hf-token"
+            force: false
+            mode: "0600"
+
+        - name: Build and start the services
+          ansible.builtin.command:
+            cmd: docker compose up -d --build
+            chdir: "{{ bigbro_compose_dir }}"
+          environment:
+            WEBDAV_PORT: "{{ bigbro_webdav_port }}"
+          register: bigbro_compose
+          changed_when: "'Started' in bigbro_compose.stderr or 'Recreated' in bigbro_compose.stderr"
+
+        - name: Check whether Claude Code is installed for the BigBro user
+          ansible.builtin.command: bash -lc 'command -v claude'
+          register: bigbro_claude
+          changed_when: false
+          failed_when: false
+
+        - name: Register the MCP server in Claude Code
+          ansible.builtin.command:
+            cmd: bash -lc ./mcp-register.sh
+            chdir: "{{ bigbro_compose_dir }}"
+          when: bigbro_claude.rc == 0
+          changed_when: true
+          no_log: true
