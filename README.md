@@ -3,6 +3,12 @@
 Record your working days with an iPhone, transcribe them **locally**, then query them from Claude Code.
 No cloud service between the phone and the machine: audio, transcripts and index stay at home.
 
+![Projects list](docs/dashboard-list.png)
+
+![Project page](docs/dashboard-project.png)
+
+*Project dashboard prototype that Claude Code fills from the transcripts (sample data; the page itself is not in this repo yet).*
+
 ```
 iPhone (recording app, WebDAV upload)
    │  over Tailscale (encrypted private network)
