@@ -24,6 +24,7 @@ rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
 
 - **transcriber/**: takes each audio file once it is stable (size unchanged for 5 min, empty files ignored),
   transcribes it, assigns speakers and recognises known voices (samples in `data/voices/<name>/`).
+  Names Whisper tends to mishear (places, people, tools) go one per line in `data/vocabulary.txt`.
   Handles recordings split into chunks (`YYYY-MM-DD_HH-MM-SS N.m4a`) to date each chunk.
 - **rag/**: indexes the transcripts into Postgres and exposes three MCP tools:
   `search` (free-form query, date and speaker filters), `transcript` (raw text of a period),
