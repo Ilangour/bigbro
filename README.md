@@ -1,6 +1,6 @@
 # BigBro
 
-Record your working days with an iPhone, transcribe them **locally**, then query them from Claude Code.
+Record your working days with a cellphone, transcribe them **locally**, then query them from Claude Code.
 No cloud service between the phone and the machine: audio, transcripts and index stay at home.
 
 ![Projects list](docs/dashboard-list.png)
