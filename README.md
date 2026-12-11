@@ -27,7 +27,8 @@ rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
   Handles recordings split into chunks (`YYYY-MM-DD_HH-MM-SS N.m4a`) to date each chunk.
 - **rag/**: indexes the transcripts into Postgres and exposes three MCP tools:
   `search` (free-form query, date and speaker filters), `transcript` (raw text of a period),
-  `days` (available days).
+  `days` (available days, plus recording parts that were never received, arrived empty
+  or failed, so you know what to re-send from the phone).
 - **infra/compose/**: the `compose.yml` for the four services and the install scripts.
 
 Recordings are assumed to be in French, in the Europe/Paris time zone: Whisper language (`language="fr"`
@@ -88,6 +89,8 @@ Not tested on a Mac yet. What should be needed:
 
 ## Tests
 
+Run by GitHub Actions on every push (`.github/workflows/tests.yml`). Locally:
+
 ```bash
 docker run --rm -v "$PWD/transcriber":/t -w /t --entrypoint python compose-transcriber test_assign.py
 docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.py
@@ -96,5 +99,10 @@ docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.
 ## Data and privacy
 
 `data/` (audio, transcripts, voice samples) and `infra/compose/secrets/` are **never** committed.
-Recording other people is regulated by law: inform the people you record
-and check what applies where you live before any use.
+Recording other people is regulated by law: get the consent of the people you record
+(in France, recording private conversations without it is a criminal offence, and the GDPR
+applies at work) and check what applies where you live before any use.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

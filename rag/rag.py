@@ -72,6 +72,34 @@ def rrf(rankings, k=RRF_K):
     return sorted(scores.items(), key=lambda item: -item[1])
 
 
+def upload_gaps(files):
+    """files: (file stem, status) pairs, status in transcribed / waiting / empty / failed,
+    later pairs win (list transcribed last). Returns the split recordings with a part that
+    is not transcribed, a gap in the numbering being "missing".
+    ponytail: a missing LAST part is invisible (no total known); add the expected end time
+    of the recording if that bites."""
+    memos = {}
+    for stem, status in files:
+        prefix, _, part = stem.partition(" ")
+        if part.isdigit():
+            memos.setdefault(prefix, {})[int(part)] = status
+    report = []
+    for prefix, parts in sorted(memos.items()):
+        problems = {str(n): parts.get(n, "missing") for n in range(1, max(parts) + 1)
+                    if parts.get(n) != "transcribed"}
+        if problems:
+            report.append({"recording": prefix, "last_part_seen": max(parts), "problems": problems})
+    return report
+
+
+def scan_uploads(data=TRANSCRIPTS.parent):
+    """Reads data/failed, data/inbox and data/transcripts for upload_gaps()."""
+    files = [(p.stem, "failed") for p in (data / "failed").glob("*")]
+    files += [(p.stem, "waiting" if p.stat().st_size else "empty") for p in (data / "inbox").glob("*")]
+    files += [(p.stem, "transcribed") for p in TRANSCRIPTS.glob("*.json")]
+    return upload_gaps(files)
+
+
 def parse_when(value, end=False):
     """'2026-12-07' or '2026-12-07T09:30' (Paris time). A bare date as the end bound covers
     the whole day."""
@@ -274,7 +302,10 @@ def transcript(since: str, until: str, speaker: str | None = None) -> dict:
 def days() -> dict:
     """Lists the days for which recordings exist, each with the first and last time of
     speech, the speech duration, the number of segments and the speakers. Use it to know
-    what is available before searching or summarising a period."""
+    what is available before searching or summarising a period.
+    upload_problems lists recording parts that are not transcribed: "missing" (never
+    received), "empty" (0-byte upload, to re-send from the phone), "waiting" (in the queue)
+    or "failed" (transcription error). Tell the user about missing, empty and failed parts."""
     with db() as conn:
         rows = conn.execute(
             """SELECT to_char(date_trunc('day', start_at), 'YYYY-MM-DD'), to_char(min(start_at), 'HH24:MI'),
@@ -283,7 +314,8 @@ def days() -> dict:
                FROM segments GROUP BY 1 ORDER BY 1""").fetchall()
     return {"days": [
         {"day": r[0], "first_speech": r[1], "last_speech": r[2], "speech_seconds": r[3],
-         "segments": r[4], "speakers": r[5]} for r in rows]}
+         "segments": r[4], "speakers": r[5]} for r in rows],
+        "upload_problems": scan_uploads()}
 
 
 # --- Server ------------------------------------------------------------------------------

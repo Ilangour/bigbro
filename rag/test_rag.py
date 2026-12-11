@@ -2,7 +2,7 @@
 docker compose -f infra/compose/compose.yml run --rm --no-deps rag python test_rag.py"""
 from datetime import datetime
 
-from rag import ToolError, build_passages, parse_when, rrf
+from rag import ToolError, build_passages, parse_when, rrf, upload_gaps
 
 T0 = datetime(2026, 12, 7, 21, 20, 44)
 
@@ -38,4 +38,15 @@ try:
     raise AssertionError("an invalid date must be rejected")
 except ToolError as e:
     assert "yesterday" in str(e)
+
+# Upload gaps: "03" = part 3, a hole in the numbering is missing, transcribed wins over an
+# old failed copy, unsplit recordings and fully transcribed ones are not reported.
+R = "2026-12-11_08-11-04"
+files = [(f"{R} 2", "failed"), (f"{R} 1", "empty"), (f"{R} 5", "waiting"),
+         (f"{R} 2", "transcribed"), (f"{R} 03", "transcribed"), ("2026-12-10_08-19-33", "transcribed"),
+         ("2026-12-10_08-21-58 1", "transcribed"), ("2026-12-10_08-21-58 10.m4a.error", "failed")]
+assert upload_gaps(files) == [{"recording": R, "last_part_seen": 5,
+                               "problems": {"1": "empty", "4": "missing", "5": "waiting"}}], upload_gaps(files)
+assert upload_gaps([]) == []
+
 print("ok")
