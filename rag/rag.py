@@ -304,7 +304,7 @@ def days() -> dict:
     speech, the speech duration, the number of segments and the speakers. Use it to know
     what is available before searching or summarising a period.
     upload_problems lists recording parts that are not transcribed: "missing" (never
-    received), "empty" (0-byte upload, to re-send from the phone), "waiting" (in the queue)
+    received), "empty" (0-byte file, to re-send), "waiting" (in the queue)
     or "failed" (transcription error). Tell the user about missing, empty and failed parts."""
     with db() as conn:
         rows = conn.execute(

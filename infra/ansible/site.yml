@@ -110,7 +110,7 @@
             path: "{{ bigbro_dir }}/{{ item }}"
             state: directory
             mode: "0700"
-          loop: [data, data/inbox]
+          loop: [data, data/inbox, data/webdav-locks]
 
         - name: Generate the secrets (existing ones are kept)
           ansible.builtin.command:

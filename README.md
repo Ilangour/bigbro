@@ -13,7 +13,7 @@ No cloud service between the phone and the machine: audio, transcripts and index
 iPhone (recording app, WebDAV upload)
    │  over Tailscale (encrypted private network)
    ▼
-webdav       rclone serve webdav → data/inbox/
+webdav       Apache mod_dav → data/inbox/ (a cut upload leaves nothing, locks survive restarts)
 transcriber  faster-whisper large-v3-turbo + pyannote (who speaks), CPU → data/transcripts/*.json|txt
 db           PostgreSQL 17 + pgvector
 rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
@@ -43,7 +43,7 @@ Requirements: Docker with Compose, and [Tailscale](https://tailscale.com) on the
 
 ```bash
 cd infra/compose
-mkdir -p ../../data/inbox  # where recordings arrive
+mkdir -p ../../data/inbox ../../data/webdav-locks  # where recordings arrive
 ./gen-password.sh        # creates secrets/: WebDAV login, Postgres password, MCP token
 touch secrets/hf-token   # paste a Hugging Face token for pyannote into it (empty = no speakers)
 docker compose up -d --build

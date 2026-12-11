@@ -4,15 +4,11 @@
 # (not needed on Linux in Tailscale userspace mode, which already forwards to 127.0.0.1).
 services:
   webdav:
-    image: rclone/rclone:1.71.2
-    command: >
-      serve webdav /data/inbox
-      --addr :8080
-      --htpasswd /secrets/htpasswd
-      --realm bigbro
+    build: ../../webdav
     user: "${UID:-1000}:${GID:-1000}"
     volumes:
       - ${INBOX_DIR:-../../data/inbox}:/data/inbox
+      - ${DATA_DIR:-../../data}/webdav-locks:/locks
       - ./secrets/htpasswd:/secrets/htpasswd:ro
     ports:
       - "127.0.0.1:${WEBDAV_PORT:-8090}:8080"
