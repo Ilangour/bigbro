@@ -1,0 +1,71 @@
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt
+index 2c92303..a2ee5f8 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt
+@@ -9,6 +9,8 @@ import android.content.Context
+ import android.content.Intent
+ import android.content.pm.ServiceInfo
+ import android.os.Build
++import android.os.Handler
++import android.os.Looper
+ import android.os.IBinder
+ import android.util.Log
+ import androidx.core.app.NotificationCompat
+@@ -28,6 +30,19 @@ class AudioRecordingService : Service() {
+   @Volatile
+   private var isRunningForeground = false
+ 
++  // BigBro patch: a recording split into parts stops one recorder and starts the next. Stopping the
++  // foreground service in between makes Android refuse to restart it from the background (the mic is
++  // then silenced and the app frozen), so the service waits a little before leaving the foreground.
++  private val handler = Handler(Looper.getMainLooper())
++  private val delayedStop = Runnable {
++    synchronized(recorderLock) {
++      if (activeRecorders.isEmpty()) {
++        stopForegroundWithNotification()
++        stopSelf()
++      }
++    }
++  }
++
+   private var weakContext: WeakReference<AppContext>? = null
+   var appContext: AppContext?
+     get() = weakContext?.get()
+@@ -150,8 +165,9 @@ class AudioRecordingService : Service() {
+       }
+ 
+       activeRecorders.add(WeakReference(recorder))
++      handler.removeCallbacks(delayedStop)
+ 
+-      if (activeRecorders.size == 1 || !isRunningForeground) {
++      if (!isRunningForeground) {
+         startForegroundWithNotification()
+       }
+     }
+@@ -162,8 +178,8 @@ class AudioRecordingService : Service() {
+       activeRecorders.removeAll { it.get() == recorder || it.get() == null }
+ 
+       if (activeRecorders.isEmpty()) {
+-        stopForegroundWithNotification()
+-        stopSelf()
++        handler.removeCallbacks(delayedStop)
++        handler.postDelayed(delayedStop, STOP_DELAY_MS)
+       }
+     }
+   }
+@@ -186,6 +202,7 @@ class AudioRecordingService : Service() {
+ 
+   override fun onDestroy() {
+     super.onDestroy()
++    handler.removeCallbacks(delayedStop)
+     // Ensure notification is removed when service is destroyed
+     stopForegroundWithNotification()
+     synchronized(recorderLock) {
+@@ -196,6 +213,7 @@ class AudioRecordingService : Service() {
+   companion object {
+     private const val CHANNEL_ID = "expo_audio_recording_channel"
+     private const val NOTIFICATION_ID = 2001
++    private const val STOP_DELAY_MS = 10_000L
+     internal const val ACTION_START_RECORDING = "expo.modules.audio.action.START_RECORDING"
+     internal const val ACTION_STOP_RECORDING = "expo.modules.audio.action.STOP_RECORDING"
+   }

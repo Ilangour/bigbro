@@ -1,0 +1,64 @@
+// Logic without UI or native module, tested by logic.test.mjs (node --test).
+
+// Length of a part. Must match SPLIT_S in transcriber/transcriber.py: the transcriber dates
+// part N as recording start + (N-1) × PART_S.
+export const PART_S = 15 * 60;
+
+const pad = (n) => String(n).padStart(2, '0');
+
+// "2026-12-12_09-15-00", local time, the format the transcriber parses.
+export function recordingPrefix(date) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_` +
+    `${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
+}
+
+export const partName = (prefix, part) => `${prefix} ${part}.m4a`;
+
+// Milliseconds until part `part` must end. Aimed at the absolute time start + part × PART_S, so a
+// late rotation does not shift the following ones (the transcriber assumes fixed-length parts).
+export const msUntilPartEnd = (startMs, part, nowMs) => Math.max(0, startMs + part * PART_S * 1000 - nowMs);
+
+// Pairing link shown as a QR code by pair.mjs: the phone camera opens the app with it.
+export const PAIR_PREFIX = 'bigbro://pair?c=';
+export const pairingLink = (p) => PAIR_PREFIX + encodeURIComponent(JSON.stringify(p));
+
+// Pairing from that link (or its bare JSON).
+export function parsePairing(text) {
+  let p;
+  try { p = JSON.parse(text.startsWith(PAIR_PREFIX) ? decodeURIComponent(text.slice(PAIR_PREFIX.length)) : text); } catch { throw new Error("Ce QR code n'est pas celui de BigBro."); }
+  if (typeof p?.url !== 'string' || !/^https?:\/\/[^/]+/.test(p.url) || !p.user || !p.password) {
+    throw new Error("Ce QR code n'est pas celui de BigBro.");
+  }
+  return { url: p.url.endsWith('/') ? p.url : p.url + '/', user: String(p.user), password: String(p.password) };
+}
+
+export const uploadUrl = (base, name) => base + encodeURIComponent(name);
+
+export const basicAuth = (user, password) => 'Basic ' + btoa(`${user}:${password}`);
+
+// What to do with a PUT answer. Apache mod_dav_fs answers 201 (created) or 204 (replaced) only
+// once the file is complete on disk (it writes to a temporary file and renames it at the end).
+export function outcome(status) {
+  if (status === 201 || status === 204) return { done: true };
+  if (status === 401 || status === 403) return { done: false, stop: true, error: 'Identifiant refusé : rescanne le QR du PC.' };
+  return { done: false, stop: false, error: `Le PC a répondu ${status}, nouvel essai plus tard.` };
+}
+
+// Sends the files one after the other. send(name) returns the HTTP status or throws (no
+// network). Stops at the first refused login: the next ones would be refused too.
+// Returns { sent: [names], failed: { name: message }, stopped }.
+export async function sendAll(names, send) {
+  const sent = [], failed = {};
+  for (const name of names) {
+    let r;
+    try {
+      r = outcome(await send(name));
+    } catch (e) {
+      r = { done: false, stop: false, error: 'PC injoignable (réseau ou Tailscale), nouvel essai plus tard.' };
+    }
+    if (r.done) { sent.push(name); continue; }
+    failed[name] = r.error;
+    if (r.stop) return { sent, failed, stopped: true };
+  }
+  return { sent, failed, stopped: false };
+}

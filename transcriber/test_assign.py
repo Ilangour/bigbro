@@ -24,7 +24,7 @@ print("ok voices")
 
 from pathlib import Path
 from transcriber import started_at
-assert started_at(Path("2026-12-08_09-08-36 15.m4a")).strftime("%H:%M:%S") == "16:08:36"
+assert started_at(Path("2026-12-08_09-08-36 15.m4a")).strftime("%H:%M:%S") == "12:38:36"  # 14 parts of 15 min
 assert started_at(Path("2026-12-08_09-08-36 1.m4a")).strftime("%H:%M:%S") == "09:08:36"
 assert started_at(Path("2026-12-07_20-30-16.m4a")).strftime("%H:%M:%S") == "20:30:16"
 assert started_at(Path("memo.m4a")) is None

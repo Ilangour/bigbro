@@ -23,7 +23,7 @@ WHISPER_MODEL = "large-v3-turbo"
 DIAR_MODEL = "pyannote/speaker-diarization-community-1"
 AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".ogg", ".opus"}
 POLL_S = 30
-SPLIT_S = int(os.environ.get("SPLIT_S", 1800))  # duration of one Audio Memos chunk
+SPLIT_S = int(os.environ.get("SPLIT_S", 900))  # duration of one part: PART_S in app/logic.js, Audio Memos "Split" setting
 STABLE_S = 300  # the iPhone may suspend a background upload: wait 5 min without change
 
 log = logging.getLogger("transcriber")

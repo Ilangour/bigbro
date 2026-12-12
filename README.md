@@ -10,7 +10,7 @@ No cloud service between the phone and the machine: audio, transcripts and index
 *Project dashboard prototype that Claude Code fills from the transcripts (sample data; the page itself is not in this repo yet).*
 
 ```
-iPhone (recording app, WebDAV upload)
+Phone (app/ or any recording app with WebDAV upload)
    │  over Tailscale (encrypted private network)
    ▼
 webdav       Apache mod_dav → data/inbox/ (a cut upload leaves nothing, locks survive restarts)
@@ -25,11 +25,14 @@ rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
 - **transcriber/**: takes each audio file once it is stable (size unchanged for 5 min, empty files ignored),
   transcribes it, assigns speakers and recognises known voices (samples in `data/voices/<name>/`).
   Names Whisper tends to mishear (places, people, tools) go one per line in `data/vocabulary.txt`.
-  Handles recordings split into chunks (`YYYY-MM-DD_HH-MM-SS N.m4a`) to date each chunk.
+  Handles recordings split into 15-minute parts (`YYYY-MM-DD_HH-MM-SS N.m4a`, recording start time and
+  part number) to date each part (`SPLIT_S` in `transcriber/transcriber.py`).
 - **rag/**: indexes the transcripts into Postgres and exposes three MCP tools:
   `search` (free-form query, date and speaker filters), `transcript` (raw text of a period),
   `days` (available days, plus recording parts that were never received, arrived empty
   or failed, so you know what to re-send from the phone).
+- **app/**: the phone app (Expo, iPhone and Android): records, cuts a part every 15 minutes, sends each
+  part as soon as it is finished and keeps retrying until the receiver confirms it (see below).
 - **infra/compose/**: the `compose.yml` for the four services and the install scripts.
 
 Recordings are assumed to be in French, in the Europe/Paris time zone: Whisper language (`language="fr"`
@@ -56,8 +59,17 @@ The WebDAV port only listens on 127.0.0.1. Expose it to your tailnet (and nothin
 tailscale serve --bg --tcp 8090 tcp://localhost:8090   # sudo on Linux; undo with: tailscale serve reset
 ```
 
-In the recording app, set the WebDAV upload to `http://<tailscale-name-of-the-machine>:8090/`
-with the login from `secrets/webdav-password.txt`.
+With the BigBro app (`app/`), run `node app/pair.mjs` (after `npm install` in `app/`) and scan the QR code
+it shows: it holds the address and the login, so show it to your own phone only. With another recording app,
+set the WebDAV upload to `http://<tailscale-name-of-the-machine>:8090/`, the login from
+`secrets/webdav-password.txt`, and a split of 15 minutes.
+
+The app is not on the stores: it is built with EAS (`npx eas-cli@latest build`, in `app/`) and installed
+through TestFlight (Apple Developer account needed) or as an APK on Android. Its logic is tested with
+`node --test` in `app/`.
+
+`app/patches/` fixes expo-audio on Android (applied by `npm install`, and the module is built from source):
+without it, Android 14+ silences the microphone when the app starts the next part from the background.
 
 ## Install with Ansible
 
@@ -95,6 +107,7 @@ Run by GitHub Actions on every push (`.github/workflows/tests.yml`). Locally:
 ```bash
 docker run --rm -v "$PWD/transcriber":/t -w /t --entrypoint python compose-transcriber test_assign.py
 docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.py
+(cd app && node --test)
 ```
 
 ## Data and privacy

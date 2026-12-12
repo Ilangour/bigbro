@@ -1,0 +1,57 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll } from './logic.js';
+
+test('names match what the transcriber parses', () => {
+  const prefix = recordingPrefix(new Date(2026, 11, 2, 9, 5, 7));
+  assert.equal(prefix, '2026-12-02_09-05-07');
+  assert.equal(partName(prefix, 3), '2026-12-02_09-05-07 3.m4a');
+  assert.equal(PART_S, 900);
+});
+
+test('a late rotation does not shift the next parts', () => {
+  const start = 1_000_000;
+  assert.equal(msUntilPartEnd(start, 1, start), 900_000);
+  // part 1 rotated 3 s late: part 2 still ends at start + 30 min
+  assert.equal(msUntilPartEnd(start, 2, start + 903_000), 897_000);
+  assert.equal(msUntilPartEnd(start, 1, start + 999_999), 0);
+});
+
+test('pairing', () => {
+  assert.deepEqual(parsePairing('{"url":"http://pc.tail1.ts.net:8090","user":"bigbro","password":"x"}'),
+    { url: 'http://pc.tail1.ts.net:8090/', user: 'bigbro', password: 'x' });
+  const p = { url: 'http://pc.tail1.ts.net:8090/', user: 'bigbro', password: 'a b&c=d' };
+  assert.deepEqual(parsePairing(pairingLink(p)), p);
+  assert.throws(() => parsePairing('https://example.com'), /pas celui de BigBro/);
+  assert.throws(() => parsePairing('bigbro://pair?c=%7Bbad'), /pas celui de BigBro/);
+  assert.throws(() => parsePairing('{"url":"ftp://pc","user":"a","password":"b"}'), /pas celui de BigBro/);
+});
+
+test('upload request', () => {
+  assert.equal(uploadUrl('http://pc:8090/', '2026-12-02_09-05-07 3.m4a'), 'http://pc:8090/2026-12-02_09-05-07%203.m4a');
+  assert.equal(basicAuth('bigbro', 'pw'), 'Basic ' + Buffer.from('bigbro:pw').toString('base64'));
+});
+
+test('outcome of a PUT', () => {
+  assert.equal(outcome(201).done, true);
+  assert.equal(outcome(204).done, true);
+  assert.equal(outcome(401).stop, true);
+  assert.deepEqual([outcome(500).done, outcome(500).stop], [false, false]);
+  assert.equal(outcome(200).done, false); // not a WebDAV "created": do not delete the file
+});
+
+test('sendAll: retries later on network errors, stops on refused login', async () => {
+  const answers = { a: 201, b: 'offline', c: 503, d: 204 };
+  const r = await sendAll(['a', 'b', 'c', 'd'], async (n) => {
+    if (answers[n] === 'offline') throw new TypeError('Network request failed');
+    return answers[n];
+  });
+  assert.deepEqual(r.sent, ['a', 'd']);
+  assert.deepEqual(Object.keys(r.failed), ['b', 'c']);
+  assert.equal(r.stopped, false);
+
+  const calls = [];
+  const s = await sendAll(['a', 'b', 'c'], async (n) => { calls.push(n); return 401; });
+  assert.deepEqual(calls, ['a']);
+  assert.equal(s.stopped, true);
+});
