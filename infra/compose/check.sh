@@ -1,6 +1,9 @@
 #!/bin/sh
-# BigBro health check: prints each problem and exits 1 if there is one. Run it every 15 min (cron);
-# with ALERT_CMD set, the problems are also passed to it, e.g. ALERT_CMD='notify-send BigBro'.
+# BigBro health check: prints each problem and exits 1 if there is one. Run it every 15 min (cron).
+# Phone alerts with ntfy: put a private topic URL in secrets/ntfy-url, e.g.
+#   echo "https://ntfy.sh/bigbro-$(openssl rand -hex 12)" > secrets/ntfy-url
+# and subscribe to it in the ntfy app. The alert says only what is wrong, never what was recorded,
+# and is sent again only when the problems change.
 cd "$(dirname "$0")" || exit 2
 DATA=${DATA_DIR:-../../data}
 problems=""
@@ -23,13 +26,19 @@ failed=$(find "$DATA/failed" -type f -newer "$DATA/.last-check" 2>/dev/null | wc
 [ "$failed" -gt 0 ] && add "$failed new recording(s) in data/failed: see the transcriber logs."
 touch "$DATA/.last-check"
 
-# Backup: backup.sh touches data/.last-backup after a checked backup.
-[ -n "$(find "$DATA/.last-backup" -mmin -1560 2>/dev/null)" ] || add "No successful backup for more than 26 h."
+# Backup (once backups are set up): backup.sh touches data/.last-backup after a checked backup.
+if [ -f "$DATA/.last-backup" ] && [ -z "$(find "$DATA/.last-backup" -mmin -1560)" ]; then
+  add "No successful backup for more than 26 h."
+fi
 
 used=$(df --output=pcent "$DATA" | tail -1 | tr -dc 0-9)
 [ "$used" -lt 90 ] || add "Disk ${used}% full."
 
+previous=$(cat "$DATA/.last-alert" 2>/dev/null || true)
+printf "%s" "$problems" > "$DATA/.last-alert"
 [ -z "$problems" ] && exit 0
 printf "%s" "$problems"
-[ -n "$ALERT_CMD" ] && $ALERT_CMD "$problems"
+if [ -s secrets/ntfy-url ] && [ "$problems" != "$previous" ]; then
+  curl -fsS -H "Title: BigBro" -H "Priority: high" -H "Tags: warning" -d "$problems" "$(cat secrets/ntfy-url)" > /dev/null
+fi
 exit 1

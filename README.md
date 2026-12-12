@@ -115,7 +115,8 @@ RESTIC_REPOSITORY=/media/disk/bigbro ./backup.sh restore-test
 ```
 
 `infra/compose/check.sh` reports a stopped service, a stuck transcriber, failed recordings, a backup
-older than 26 h or a full disk; with `ALERT_CMD` it passes them to a command. The Ansible install runs
+older than 26 h or a full disk, and sends them to your phone with [ntfy](https://ntfy.sh) if
+`secrets/ntfy-url` holds a private topic (see the top of the script). The Ansible install runs
 it every 15 minutes, and the backup every night when `bigbro_backup_repository` is set.
 
 To measure a change to the transcriber (speed, word errors, speakers) on three real excerpts, see
