@@ -110,6 +110,8 @@ docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.
 (cd app && node --test)
 ```
 
+The same tests run before every commit once the hook is enabled: `git config core.hooksPath .githooks`.
+
 ## Data and privacy
 
 `data/` (audio, transcripts, voice samples) and `infra/compose/secrets/` are **never** committed.

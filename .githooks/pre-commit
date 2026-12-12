@@ -1,0 +1,12 @@
+#!/bin/sh
+# Same tests as .github/workflows/tests.yml, before every commit.
+# Python tests run in the images built by infra/compose (docker compose build).
+# Enable once per clone: git config core.hooksPath .githooks
+set -e
+cd "$(git rev-parse --show-toplevel)"
+echo "pre-commit: transcriber"
+docker run --rm -v "$PWD/transcriber:/t:ro" -w /t --entrypoint python compose-transcriber test_assign.py
+echo "pre-commit: rag"
+docker run --rm -v "$PWD/rag:/t:ro" -w /t --entrypoint python compose-rag test_rag.py
+echo "pre-commit: app"
+(cd app && node --test)
