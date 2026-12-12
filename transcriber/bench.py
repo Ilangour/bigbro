@@ -60,6 +60,15 @@ def same_speaker(ref, hyp):
     return sum(match.get(b, b) == a for a, b in pairs) / max(len(pairs), 1)
 
 
+def symptoms(segments):
+    """Signs of Whisper inventing or skipping, visible without a reference: the same sentence
+    repeated by consecutive segments, and the longest segment (one sentence over a minute of
+    audio usually means speech was skipped)."""
+    texts = [" ".join(re.findall(r"\w+", s["text"].lower())) for s in segments]
+    repeats = sum(1 for a, b in zip(texts, texts[1:]) if a and a == b)
+    return repeats, max((s["end"] - s["start"] for s in segments), default=0)
+
+
 def excerpts():
     from faster_whisper import decode_audio
     (BENCH / "audio").mkdir(parents=True, exist_ok=True)
@@ -98,16 +107,18 @@ def main():
         got = transcribe_all(runs)
         result = {"label": label, "date": datetime.now().isoformat(timespec="seconds"),
                   "total_seconds": round(time.monotonic() - t0), "excerpts": {}}
-        print(f"\n{label}\n{'excerpt':8} {'transcr.':>9} {'speakers':>9} {'word err.':>10} {'same speaker':>13}")
+        print(f"\n{label}\n{'excerpt':8} {'transcr.':>9} {'speakers':>9} {'word err.':>10} {'same speaker':>13} "
+              f"{'repeats':>8} {'longest':>8}")
         for name, hyp in got.items():
             ref = json.loads((BENCH / "reference" / f"{name}.json").read_text())
             row = {"transcription_s": hyp["transcription_seconds"], "diarization_s": hyp["diarization_seconds"],
                    "reference_s": round(ref["transcription_seconds"] + (ref["diarization_seconds"] or 0), 1),
                    "wer": round(wer(words(ref["segments"]), words(hyp["segments"])), 4),
                    "same_speaker": round(same_speaker(ref["segments"], hyp["segments"]), 4)}
+            row["repeats"], row["longest_s"] = symptoms(hyp["segments"])
             result["excerpts"][name] = row
             print(f"{name:8} {row['transcription_s']:>8.0f}s {row['diarization_s'] or 0:>8.0f}s "
-                  f"{row['wer']:>10.1%} {row['same_speaker']:>13.1%}")
+                  f"{row['wer']:>10.1%} {row['same_speaker']:>13.1%} {row['repeats']:>8} {row['longest_s']:>7.0f}s")
         with open(BENCH / "results.jsonl", "a") as f:
             f.write(json.dumps(result) + "\n")
     else:

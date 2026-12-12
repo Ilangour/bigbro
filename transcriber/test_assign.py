@@ -54,3 +54,7 @@ assert same_speaker(ref, [seg(0, 10, "ilan"), seg(10, 20, "SPEAKER_03")]) == 1  
 assert same_speaker(ref, [seg(0, 20, "SPEAKER_01")]) == 0.5                          # two people merged
 assert same_speaker(ref, [seg(0, 10, "SPEAKER_00"), seg(10, 20, "ilan")]) == 0       # names must match
 print("ok bench measures")
+from bench import symptoms
+assert symptoms([{"start": 0, "end": 2, "text": "Qu'est-ce que j'ai dit ?"}, {"start": 2, "end": 4, "text": "qu'est-ce que j'ai dit"},
+                 {"start": 4, "end": 120, "text": "Merci à vous, au revoir."}]) == (1, 116)
+print("ok symptoms")
