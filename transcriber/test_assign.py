@@ -43,3 +43,14 @@ assert to_file_time(7.0, spans) == 100.0               # 1 s into the second int
 assert to_file_time(50.0, spans) == 104.0              # past the end: end of the last interval
 assert speech_spans([], 900) == []
 print("ok speech spans")
+
+# Bench measures
+from bench import wer, same_speaker
+assert wer("le bateau rentre".split(), "le bateau rentre".split()) == 0
+assert wer("le bateau rentre".split(), "le gros bateau".split()) == 2 / 3   # one insertion, one deletion
+seg = lambda a, b, who: {"start": a, "end": b, "speaker": who}
+ref = [seg(0, 10, "ilan"), seg(10, 20, "SPEAKER_00")]
+assert same_speaker(ref, [seg(0, 10, "ilan"), seg(10, 20, "SPEAKER_03")]) == 1      # renumbered: same person
+assert same_speaker(ref, [seg(0, 20, "SPEAKER_01")]) == 0.5                          # two people merged
+assert same_speaker(ref, [seg(0, 10, "SPEAKER_00"), seg(10, 20, "ilan")]) == 0       # names must match
+print("ok bench measures")

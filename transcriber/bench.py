@@ -1,0 +1,120 @@
+"""Speed and quality bench: does a change make transcription faster without losing quality?
+
+Three 10 min excerpts of real days (calm, many voices, Ilan speaking), cut once from data/done.
+The reference is the most precise pipeline (whole file diarized); each run is compared to it:
+seconds of computing, word error rate, and share of speech given to the same speaker.
+Run from infra/compose, with the working tree's code (the machine should be otherwise idle):
+  docker compose run --rm -v ../../transcriber:/app transcriber python bench.py excerpts
+  docker compose run --rm -v ../../transcriber:/app transcriber python bench.py reference
+  docker compose run --rm -v ../../transcriber:/app transcriber python bench.py run "<what changed>"
+Results are appended to data/bench/results.jsonl (private: data/ is never committed)."""
+import json
+import re
+import sys
+import time
+import wave
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+import transcriber as t
+
+BENCH = t.DATA / "bench"
+EXCERPTS = {  # name: (recording in data/done, start in seconds); 600 s each
+    "calm": ("2026-12-10_08-21-58 01.m4a", 300),        # ~25% speech, 2 voices
+    "voices": ("2026-12-10_08-21-58 02.m4a", 0),        # ~85% speech, 4 voices
+    "ilan": ("2026-12-09_09-47-09 1.m4a", 900),         # ~85% speech, Ilan ~8 min
+}
+LENGTH_S = 600
+
+
+def words(segments):
+    return re.findall(r"\w+", " ".join(s["text"] for s in segments).lower())
+
+
+def wer(ref, hyp):
+    """Word error rate: (substitutions + deletions + insertions) / words of the reference."""
+    prev = list(range(len(hyp) + 1))
+    for i, r in enumerate(ref, 1):
+        cur = [i]
+        for j, h in enumerate(hyp, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (r != h)))
+        prev = cur
+    return prev[-1] / max(len(ref), 1)
+
+
+def same_speaker(ref, hyp):
+    """Share of the reference's speech seconds given to the same speaker. Known voices (names)
+    must match exactly; anonymous labels (SPEAKER_xx) may be numbered differently, so each
+    anonymous hypothesis label is matched to the anonymous reference label it overlaps most."""
+    def per_second(segments):
+        return {s: seg["speaker"] for seg in segments for s in range(int(seg["start"]), int(seg["end"]))}
+    r, h = per_second(ref), per_second(hyp)
+    pairs = [(r[s], h.get(s)) for s in r if r[s]]
+    # ponytail: greedy matching by overlap, enough for 2-4 voices; Hungarian matching if it ever misleads.
+    match = {}
+    anonymous = [(a, b) for a, b in pairs if b and a.startswith("SPEAKER_") and b.startswith("SPEAKER_")]
+    for (a, b), _ in Counter(anonymous).most_common():
+        if b not in match and a not in match.values():
+            match[b] = a
+    return sum(match.get(b, b) == a for a, b in pairs) / max(len(pairs), 1)
+
+
+def excerpts():
+    from faster_whisper import decode_audio
+    (BENCH / "audio").mkdir(parents=True, exist_ok=True)
+    for name, (source, start) in EXCERPTS.items():
+        audio = decode_audio(str(t.DONE / source), sampling_rate=16000)[start * 16000:(start + LENGTH_S) * 16000]
+        with wave.open(str(BENCH / "audio" / f"{name}.wav"), "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+            w.writeframes((audio.clip(-1, 1) * 32767).astype("<i2").tobytes())
+        print(f"{name}: {len(audio) / 16000:.0f} s from {source} at {start} s")
+
+
+def transcribe_all(out):
+    from faster_whisper import WhisperModel
+    whisper = WhisperModel(t.WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=t.THREADS)
+    diarizer = t.load_diarizer()
+    voices = t.load_voices(diarizer)
+    t.OUT = out  # process() writes there instead of data/transcripts
+    for name in EXCERPTS:
+        t.process(BENCH / "audio" / f"{name}.wav", whisper, diarizer, voices)
+    return {name: json.loads((out / f"{name}.json").read_text()) for name in EXCERPTS}
+
+
+def main():
+    waiting = [p for p in t.INBOX.iterdir() if p.suffix.lower() in t.AUDIO_EXT] if t.INBOX.exists() else []
+    if waiting and sys.argv[1] != "excerpts":
+        print(f"Warning: {len(waiting)} recording(s) waiting in the inbox: the live transcriber is busy, times will be slower.")
+    if sys.argv[1] == "excerpts":
+        excerpts()
+    elif sys.argv[1] == "reference":
+        t.speech_spans = lambda segments, total, pad=1.0: [[0.0, total]]  # always the whole file
+        transcribe_all(BENCH / "reference")
+    elif sys.argv[1] == "run":
+        label = sys.argv[2]
+        runs = BENCH / "runs" / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        t0 = time.monotonic()
+        got = transcribe_all(runs)
+        result = {"label": label, "date": datetime.now().isoformat(timespec="seconds"),
+                  "total_seconds": round(time.monotonic() - t0), "excerpts": {}}
+        print(f"\n{label}\n{'excerpt':8} {'transcr.':>9} {'speakers':>9} {'word err.':>10} {'same speaker':>13}")
+        for name, hyp in got.items():
+            ref = json.loads((BENCH / "reference" / f"{name}.json").read_text())
+            row = {"transcription_s": hyp["transcription_seconds"], "diarization_s": hyp["diarization_seconds"],
+                   "reference_s": round(ref["transcription_seconds"] + (ref["diarization_seconds"] or 0), 1),
+                   "wer": round(wer(words(ref["segments"]), words(hyp["segments"])), 4),
+                   "same_speaker": round(same_speaker(ref["segments"], hyp["segments"]), 4)}
+            result["excerpts"][name] = row
+            print(f"{name:8} {row['transcription_s']:>8.0f}s {row['diarization_s'] or 0:>8.0f}s "
+                  f"{row['wer']:>10.1%} {row['same_speaker']:>13.1%}")
+        with open(BENCH / "results.jsonl", "a") as f:
+            f.write(json.dumps(result) + "\n")
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    import logging
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    main()

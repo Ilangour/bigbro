@@ -14,6 +14,9 @@
     bigbro_user: "{{ ansible_user | default('ubuntu') }}"
     bigbro_webdav_port: 8090
     # tailscale_authkey: set it (-e or vault) to join the tailnet and expose WebDAV on it.
+    # bigbro_backup_repository: restic destination, off this machine (see infra/compose/backup.sh).
+    # Run ./backup.sh init once by hand first: it creates the password to keep elsewhere.
+    # bigbro_alert_cmd: command that receives the health check's problems (see check.sh).
     bigbro_distro: "{{ ansible_facts['distribution'] | lower }}"
     bigbro_release: "{{ ansible_facts['distribution_release'] }}"
     bigbro_arch: "{{ 'arm64' if ansible_facts['architecture'] == 'aarch64' else 'amd64' }}"
@@ -148,3 +151,21 @@
           when: bigbro_claude.rc == 0
           changed_when: true
           no_log: true
+
+        - name: Check the health of BigBro every 15 minutes
+          ansible.builtin.cron:
+            name: bigbro health check
+            minute: "*/15"
+            job: >-
+              cd {{ bigbro_compose_dir }} && ALERT_CMD='{{ bigbro_alert_cmd | default('') }}'
+              ./check.sh >> {{ bigbro_dir }}/data/check.log 2>&1
+
+        - name: Back up every night
+          when: bigbro_backup_repository is defined
+          ansible.builtin.cron:
+            name: bigbro backup
+            hour: "3"
+            minute: "17"
+            job: >-
+              cd {{ bigbro_compose_dir }} && RESTIC_REPOSITORY='{{ bigbro_backup_repository }}'
+              ./backup.sh >> {{ bigbro_dir }}/data/backup.log 2>&1

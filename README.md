@@ -100,6 +100,27 @@ Not tested on a Mac yet. What should be needed:
   `--python-platform aarch64-manylinux_2_28`.
 - Docker on a Mac has no access to the GPU (Metal): everything runs on the CPU, as on Linux.
 
+## Backups and health
+
+`infra/compose/backup.sh` backs up `data/` and the secrets with [restic](https://restic.net) (official
+image, nothing to install): encrypted on the machine, incremental, checked after each run. The search
+database is not saved: the RAG rebuilds it from the transcripts. The destination must be off the machine
+(external disk, another machine, object storage):
+
+```bash
+cd infra/compose
+RESTIC_REPOSITORY=/media/disk/bigbro ./backup.sh init   # once: keep secrets/restic-password elsewhere
+RESTIC_REPOSITORY=/media/disk/bigbro ./backup.sh        # every night
+RESTIC_REPOSITORY=/media/disk/bigbro ./backup.sh restore-test
+```
+
+`infra/compose/check.sh` reports a stopped service, a stuck transcriber, failed recordings, a backup
+older than 26 h or a full disk; with `ALERT_CMD` it passes them to a command. The Ansible install runs
+it every 15 minutes, and the backup every night when `bigbro_backup_repository` is set.
+
+To measure a change to the transcriber (speed, word errors, speakers) on three real excerpts, see
+`transcriber/bench.py`.
+
 ## Tests
 
 Run by GitHub Actions on every push (`.github/workflows/tests.yml`). Locally:
