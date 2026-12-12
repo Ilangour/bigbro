@@ -29,3 +29,17 @@ assert started_at(Path("2026-12-08_09-08-36 1.m4a")).strftime("%H:%M:%S") == "09
 assert started_at(Path("2026-12-07_20-30-16.m4a")).strftime("%H:%M:%S") == "20:30:16"
 assert started_at(Path("memo.m4a")) is None
 print("ok chunk times")
+
+# Diarization on speech only: intervals and time mapping back to the file
+from transcriber import speech_spans, to_file_time
+segs = [{"start": 10.0, "end": 12.0}, {"start": 12.5, "end": 14.0}, {"start": 100.0, "end": 103.0}]
+assert speech_spans([{"start": 1.0, "end": 8.0}], 10) == [[0.0, 10]]  # more speech than silence: whole file
+spans = speech_spans(segs, 900)
+assert spans == [[9.0, 15.0], [99.0, 104.0]]          # close segments merged
+assert speech_spans([{"start": 0.5, "end": 3.0}], 900) == [[0.0, 4.0]]  # start clipped to the file
+assert to_file_time(0.0, spans) == 9.0
+assert to_file_time(6.0, spans) == 15.0                # end of the first interval
+assert to_file_time(7.0, spans) == 100.0               # 1 s into the second interval
+assert to_file_time(50.0, spans) == 104.0              # past the end: end of the last interval
+assert speech_spans([], 900) == []
+print("ok speech spans")

@@ -61,6 +61,33 @@ def name_speakers(labels, embeddings, voices, threshold):
     return names
 
 
+def speech_spans(segments, total, pad=1.0):
+    """Merged (start, end) intervals around the transcribed segments, with a margin: the only
+    parts of the file worth diarizing (pyannote computes voice embeddings on silence too).
+    The whole file when speech fills more than half of it: little time to save, and on a
+    talkative 30 min part, speech-only diarization merged two people into one."""
+    spans = []
+    for seg in sorted(segments, key=lambda s: s["start"]):
+        a, b = max(0.0, seg["start"] - pad), min(total, seg["end"] + pad)
+        if spans and a <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], b)
+        else:
+            spans.append([a, b])
+    # ponytail: 50% set from two real parts (x4.5 faster at 22% speech, same speakers on 95%);
+    # recheck on more days if speakers look merged.
+    return spans if sum(b - a for a, b in spans) <= total / 2 else [[0.0, total]]
+
+
+def to_file_time(t, spans):
+    """Time t in the speech-only audio (spans put end to end) -> time in the file."""
+    offset = 0.0
+    for a, b in spans:
+        if t <= offset + (b - a):
+            return a + (t - offset)
+        offset += b - a
+    return spans[-1][1] if spans else t
+
+
 def diarize(diarizer, audio):
     import torch
     return diarizer({"waveform": torch.from_numpy(audio)[None], "sample_rate": 16000})
@@ -129,6 +156,7 @@ def vocabulary():
 
 
 def process(path, whisper, diarizer, voices):
+    import numpy as np
     from faster_whisper import decode_audio
 
     t0 = time.monotonic()
@@ -143,7 +171,9 @@ def process(path, whisper, diarizer, voices):
 
     speakers = {}
     if diarizer and segments:
-        result = diarize(diarizer, audio)
+        spans = speech_spans(segments, info.duration)
+        speech = np.concatenate([audio[int(a * 16000):int(b * 16000)] for a, b in spans])
+        result = diarize(diarizer, speech)
         labels = result.speaker_diarization.labels()
         names = name_speakers(labels, result.speaker_embeddings, voices, VOICE_THRESHOLD)
         # Embedding kept in the JSON: lets voices added later be recognised after the fact.
@@ -152,7 +182,8 @@ def process(path, whisper, diarizer, voices):
                             "embedding": [round(float(x), 5) for x in emb]}
                     for label, emb in zip(labels, result.speaker_embeddings)}
         # "exclusive" = no overlapping speakers: meant by pyannote for alignment with a text
-        turns = [(turn.start, turn.end, names.get(speaker, (None,))[0] or speaker)
+        turns = [(to_file_time(turn.start, spans), to_file_time(turn.end, spans),
+                  names.get(speaker, (None,))[0] or speaker)
                  for turn, _, speaker in result.exclusive_speaker_diarization.itertracks(yield_label=True)]
         assign_speakers(segments, turns)
     t2 = time.monotonic()
@@ -167,6 +198,7 @@ def process(path, whisper, diarizer, voices):
         "diarization_model": DIAR_MODEL if diarizer else None,
         "transcription_seconds": round(t1 - t0, 2),
         "diarization_seconds": round(t2 - t1, 2) if diarizer else None,
+        "diarized_audio_seconds": round(len(speech) / 16000, 2) if speakers else None,
         "speakers": speakers,
         "segments": segments,
     }, ensure_ascii=False, indent=2))
