@@ -119,7 +119,8 @@ older than 26 h or a full disk, and sends them to your phone with [ntfy](https:/
 it every 15 minutes, and the backup every night when `bigbro_backup_repository` is set.
 
 To measure a change to the transcriber (speed, word errors, speakers) on three real excerpts, see
-`transcriber/bench.py`.
+`transcriber/bench.py`. Passages corrected by ear with `python3 transcriber/correct.py`
+(http://localhost:8092) become its true reference.
 
 ## Tests
 
