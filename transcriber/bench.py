@@ -7,7 +7,9 @@ Run from infra/compose, with the working tree's code (the machine should be othe
   docker compose run --rm -v ../../transcriber:/app transcriber python bench.py excerpts
   docker compose run --rm -v ../../transcriber:/app transcriber python bench.py reference
   docker compose run --rm -v ../../transcriber:/app transcriber python bench.py run "<what changed>"
-Results are appended to data/bench/results.jsonl (private: data/ is never committed)."""
+Results are appended to data/bench/results.jsonl (private: data/ is never committed).
+Passages corrected by ear with correct.py (data/bench/truth) are the true reference: "true err."
+and "true spk." compare only those, so they also catch errors the reference pipeline makes itself."""
 import json
 import re
 import sys
@@ -69,6 +71,17 @@ def symptoms(segments):
     return repeats, max((s["end"] - s["start"] for s in segments), default=0)
 
 
+def against_truth(truth, hyp):
+    """Word error and same speaker on the passages checked by ear only: the hypothesis segments
+    whose middle falls between the first and last checked segment."""
+    checked = [s for s in truth if s.get("checked")]
+    if not checked:
+        return None, None
+    lo, hi = min(s["start"] for s in checked), max(s["end"] for s in checked)
+    inside = [s for s in hyp if lo <= (s["start"] + s["end"]) / 2 <= hi]
+    return round(wer(words(checked), words(inside)), 4), round(same_speaker(checked, hyp), 4)
+
+
 def excerpts():
     from faster_whisper import decode_audio
     (BENCH / "audio").mkdir(parents=True, exist_ok=True)
@@ -108,7 +121,7 @@ def main():
         result = {"label": label, "date": datetime.now().isoformat(timespec="seconds"),
                   "total_seconds": round(time.monotonic() - t0), "excerpts": {}}
         print(f"\n{label}\n{'excerpt':8} {'transcr.':>9} {'speakers':>9} {'word err.':>10} {'same speaker':>13} "
-              f"{'repeats':>8} {'longest':>8}")
+              f"{'repeats':>8} {'longest':>8} {'true err.':>10} {'true spk.':>10}")
         for name, hyp in got.items():
             ref = json.loads((BENCH / "reference" / f"{name}.json").read_text())
             row = {"transcription_s": hyp["transcription_seconds"], "diarization_s": hyp["diarization_seconds"],
@@ -116,9 +129,14 @@ def main():
                    "wer": round(wer(words(ref["segments"]), words(hyp["segments"])), 4),
                    "same_speaker": round(same_speaker(ref["segments"], hyp["segments"]), 4)}
             row["repeats"], row["longest_s"] = symptoms(hyp["segments"])
+            truth = BENCH / "truth" / f"{name}.json"
+            row["true_wer"], row["true_speaker"] = (against_truth(json.loads(truth.read_text())["segments"], hyp["segments"])
+                                                    if truth.exists() else (None, None))
+            pct = lambda x: "-" if x is None else f"{x:.1%}"
             result["excerpts"][name] = row
             print(f"{name:8} {row['transcription_s']:>8.0f}s {row['diarization_s'] or 0:>8.0f}s "
-                  f"{row['wer']:>10.1%} {row['same_speaker']:>13.1%} {row['repeats']:>8} {row['longest_s']:>7.0f}s")
+                  f"{row['wer']:>10.1%} {row['same_speaker']:>13.1%} {row['repeats']:>8} {row['longest_s']:>7.0f}s "
+                  f"{pct(row['true_wer']):>10} {pct(row['true_speaker']):>10}")
         with open(BENCH / "results.jsonl", "a") as f:
             f.write(json.dumps(result) + "\n")
     else:

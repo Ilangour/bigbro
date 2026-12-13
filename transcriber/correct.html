@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BigBro · correction</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; color: #1d2733; background: #f6f8fa; }
+  header { position: sticky; top: 0; background: #fff; border-bottom: 1px solid #d5dbe1; padding: .75rem 1rem;
+           display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; z-index: 1; }
+  header audio { flex: 1 1 20rem; }
+  button { font: inherit; padding: .35rem .8rem; border: 1px solid #9aa7b4; border-radius: 4px; background: #fff; cursor: pointer; }
+  button[aria-pressed="true"] { background: #1d4f73; color: #fff; border-color: #1d4f73; }
+  button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 3px solid #2f7fbf; outline-offset: 1px; }
+  #status { min-width: 9rem; color: #4b5a68; }
+  main { max-width: 60rem; margin: 0 auto; padding: 1rem; }
+  .help { color: #4b5a68; margin: 0 0 1rem; }
+  .seg { display: grid; grid-template-columns: 4.5rem 7rem 1fr auto; gap: .5rem; align-items: start;
+         padding: .4rem; border-left: 4px solid transparent; }
+  .seg.now { border-left-color: #2f7fbf; background: #e8f1f8; }
+  .seg.checked textarea { background: #eef7ee; }
+  .seg button { padding: .2rem .4rem; font-variant-numeric: tabular-nums; }
+  .seg input[type=text] { font: inherit; width: 100%; box-sizing: border-box; padding: .2rem; }
+  .seg textarea { font: inherit; width: 100%; box-sizing: border-box; resize: vertical; padding: .2rem .35rem; }
+  .seg label { white-space: nowrap; padding-top: .2rem; }
+  @media (max-width: 40rem) { .seg { grid-template-columns: 4.5rem 1fr; } .seg textarea { grid-column: 1 / -1; } }
+</style>
+</head>
+<body>
+<header>
+  <span id="pick"></span>
+  <audio id="player" controls preload="metadata"></audio>
+  <button id="save">Enregistrer</button>
+  <span id="status" role="status"></span>
+</header>
+<main>
+  <p class="help">Clique sur une heure pour écouter depuis là. Corrige le texte et le nom de la personne,
+    puis coche « vérifié ». Garde « ilan » pour toi et SPEAKER_xx pour les autres (la même étiquette pour la même personne). Seuls les passages vérifiés servent de référence. 2 à 3 minutes suivies suffisent.</p>
+  <div id="list"></div>
+</main>
+<script>
+const EXCERPTS = { calm: "Calme", voices: "Plusieurs voix", ilan: "Ilan" };
+const player = document.getElementById("player"), list = document.getElementById("list");
+const status = document.getElementById("status");
+let current = null, segments = [], rows = [], dirty = false;
+
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const say = text => { status.textContent = text; };
+
+for (const [name, label] of Object.entries(EXCERPTS)) {
+  const b = document.createElement("button");
+  b.textContent = label;
+  b.dataset.name = name;
+  b.onclick = () => load(name);
+  document.getElementById("pick").append(b, " ");
+}
+
+async function load(name) {
+  if (dirty && !confirm("Des corrections ne sont pas enregistrées. Changer quand même ?")) return;
+  current = name;
+  document.querySelectorAll("#pick button").forEach(b => b.setAttribute("aria-pressed", b.dataset.name === name));
+  player.src = `/audio/${name}`;
+  segments = (await (await fetch(`/text/${name}`)).json()).segments;
+  segments.forEach(s => { s.checked = !!s.checked; });
+  rows = segments.map(row);
+  list.replaceChildren(...rows);
+  dirty = false;
+  say(`${segments.filter(s => s.checked).length} passage(s) vérifié(s)`);
+}
+
+function row(s) {
+  const div = document.createElement("div");
+  div.className = "seg" + (s.checked ? " checked" : "");
+  const time = document.createElement("button");
+  time.textContent = clock(s.start);
+  time.title = "Écouter depuis ici";
+  time.onclick = () => { player.currentTime = s.start; player.play(); };
+  const who = document.createElement("input");
+  who.type = "text"; who.value = s.speaker || ""; who.setAttribute("aria-label", "Personne");
+  who.oninput = () => { s.speaker = who.value.trim() || null; dirty = true; };
+  const text = document.createElement("textarea");
+  text.rows = Math.max(1, Math.ceil(s.text.length / 70)); text.value = s.text;
+  text.setAttribute("aria-label", `Texte à ${clock(s.start)}`);
+  text.oninput = () => { s.text = text.value; dirty = true; };
+  const label = document.createElement("label"), box = document.createElement("input");
+  box.type = "checkbox"; box.checked = s.checked;
+  box.onchange = () => { s.checked = box.checked; div.classList.toggle("checked", box.checked); dirty = true; };
+  label.append(box, " vérifié");
+  div.append(time, who, text, label);
+  return div;
+}
+
+player.ontimeupdate = () => {
+  const t = player.currentTime;
+  segments.forEach((s, i) => rows[i].classList.toggle("now", s.start <= t && t < s.end));
+};
+
+document.getElementById("save").onclick = async () => {
+  if (!current) return;
+  const r = await fetch(`/text/${current}`, { method: "PUT", body: JSON.stringify({ segments }) });
+  if (r.ok) { dirty = false; say(`Enregistré (${segments.filter(s => s.checked).length} vérifié(s))`); }
+  else say(`Échec de l'enregistrement (${r.status})`);
+};
+window.onbeforeunload = e => { if (dirty) e.preventDefault(); };
+load("voices");
+</script>
+</body>
+</html>

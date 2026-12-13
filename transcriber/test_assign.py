@@ -58,3 +58,11 @@ from bench import symptoms
 assert symptoms([{"start": 0, "end": 2, "text": "Qu'est-ce que j'ai dit ?"}, {"start": 2, "end": 4, "text": "qu'est-ce que j'ai dit"},
                  {"start": 4, "end": 120, "text": "Merci à vous, au revoir."}]) == (1, 116)
 print("ok symptoms")
+from bench import against_truth
+truth = [{"start": 0, "end": 5, "speaker": "ilan", "text": "le bateau rentre", "checked": True},
+         {"start": 5, "end": 9, "speaker": "SPEAKER_00", "text": "pas vérifié", "checked": False}]
+hyp = [{"start": 0, "end": 5, "speaker": "ilan", "text": "le bateau rentre"},
+       {"start": 5, "end": 9, "speaker": "SPEAKER_01", "text": "n'importe quoi"}]
+assert against_truth(truth, hyp) == (0, 1)              # unchecked passage ignored
+assert against_truth([dict(truth[0], checked=False)], hyp) == (None, None)
+print("ok truth")
