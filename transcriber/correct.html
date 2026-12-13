@@ -30,6 +30,7 @@
 <header>
   <span id="pick"></span>
   <audio id="player" controls preload="metadata"></audio>
+  <label>Volume <select id="boost"><option value="1">×1</option><option value="3" selected>×3</option><option value="6">×6</option></select></label>
   <button id="save">Enregistrer</button>
   <span id="status" role="status"></span>
 </header>
@@ -89,6 +90,17 @@ function row(s) {
   div.append(time, who, text, label);
   return div;
 }
+
+// Quiet recordings: amplify beyond the player's maximum (Web Audio gain, created on first play).
+let gain = null;
+player.onplay = () => {
+  if (gain) return;
+  const ctx = new AudioContext();
+  gain = ctx.createGain();
+  gain.gain.value = +document.getElementById("boost").value;
+  ctx.createMediaElementSource(player).connect(gain).connect(ctx.createDynamicsCompressor()).connect(ctx.destination);  // compressor: loud without crackling
+};
+document.getElementById("boost").onchange = e => { if (gain) gain.gain.value = +e.target.value; };
 
 player.ontimeupdate = () => {
   const t = player.currentTime;
