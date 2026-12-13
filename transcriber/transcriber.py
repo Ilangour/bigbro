@@ -17,6 +17,9 @@ VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", "0.6"))
 # (phone in a pocket, low voice), at the cost of a few possible hallucinations on noise.
 VAD_THRESHOLD = float(os.environ.get("VAD_THRESHOLD", "0.35"))
 TOKEN_FILE = Path(os.environ.get("HF_TOKEN_FILE", "/run/secrets/hf-token"))
+# Whisper retries a doubtful passage by random sampling (temperature fallback, which avoids loops):
+# a fixed seed makes the same file always give the same text, so two runs can be compared.
+SEED = int(os.environ.get("WHISPER_SEED", "0"))
 THREADS = int(os.environ.get("THREADS", "6"))  # leaves cores free so the machine stays usable
 WHISPER_MODEL = "large-v3-turbo"
 DIAR_MODEL = "pyannote/speaker-diarization-community-1"
@@ -151,6 +154,8 @@ def process(path, whisper, diarizer, voices):
     import numpy as np
     from faster_whisper import decode_audio
 
+    import ctranslate2
+    ctranslate2.set_random_seed(SEED)
     t0 = time.monotonic()
     audio = decode_audio(str(path), sampling_rate=16000)  # decoded only once, for both models
     found, info = whisper.transcribe(audio, language="fr", vad_filter=True,

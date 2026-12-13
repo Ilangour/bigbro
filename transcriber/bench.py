@@ -77,12 +77,14 @@ def symptoms(segments):
 def against_truth(truth, hyp):
     """Word error and same speaker on the passages checked by ear only: the hypothesis segments
     whose middle falls between the first and last checked segment."""
-    checked = [s for s in truth if s.get("checked")]
+    known = {p.name for p in t.VOICES.iterdir() if p.is_dir()} if t.VOICES.exists() else set()
+    by_case = {k.lower(): k for k in known}  # typed by hand: "Ilan" is the known voice "ilan"
+    checked = [dict(s, speaker=by_case.get((s["speaker"] or "").strip().lower(), s["speaker"]))
+               for s in truth if s.get("checked")]
     if not checked:
         return None, None
     lo, hi = min(s["start"] for s in checked), max(s["end"] for s in checked)
     inside = [s for s in hyp if lo <= (s["start"] + s["end"]) / 2 <= hi]
-    known = {p.name for p in t.VOICES.iterdir() if p.is_dir()} if t.VOICES.exists() else set()
     return round(wer(words(checked), words(inside)), 4), round(same_speaker(checked, hyp, known), 4)
 
 
