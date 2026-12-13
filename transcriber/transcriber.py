@@ -10,7 +10,6 @@ from pathlib import Path
 
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 INBOX, OUT, DONE, FAILED = DATA / "inbox", DATA / "transcripts", DATA / "done", DATA / "failed"
-VOCAB = DATA / "vocabulary.txt"
 VOICES = DATA / "voices"  # voices/<name>/*.m4a: samples where <name> speaks alone
 # ponytail: cosine similarity threshold set by hand; recalibrate on real days.
 VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", "0.6"))
@@ -148,13 +147,6 @@ def load_diarizer():
         return None
 
 
-def vocabulary():
-    """Names Whisper should favour (boats, people, tools), one per line in data/vocabulary.txt.
-    Read for each file, so an edit applies to the next recording without a restart."""
-    words = VOCAB.read_text().split("\n") if VOCAB.exists() else []
-    return " ".join(w.strip() for w in words if w.strip()) or None
-
-
 def process(path, whisper, diarizer, voices):
     import numpy as np
     from faster_whisper import decode_audio
@@ -163,8 +155,8 @@ def process(path, whisper, diarizer, voices):
     audio = decode_audio(str(path), sampling_rate=16000)  # decoded only once, for both models
     found, info = whisper.transcribe(audio, language="fr", vad_filter=True,
                                       vad_parameters={"threshold": VAD_THRESHOLD},
-                                      condition_on_previous_text=False,  # avoids "Merci. Merci. Merci." loops
-                                      hotwords=vocabulary())
+                                      condition_on_previous_text=False)  # avoids "Merci. Merci. Merci." loops
+    # No hotwords: on noisy speech Whisper copied the name list in a loop (bench 13/12: 38 repeats with, 0 without)
     segments = [{"start": round(s.start, 2), "end": round(s.end, 2), "speaker": None, "text": s.text.strip()}
                 for s in found if any(c.isalnum() for c in s.text)]  # "..." = noise taken for speech
     t1 = time.monotonic()

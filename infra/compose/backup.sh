@@ -1,9 +1,10 @@
 #!/bin/sh
 # BigBro backup with restic: encrypted on this machine before leaving it, incremental, deduplicated.
-# Saves data/ (recordings, transcripts, voices, vocabulary, journal) and secrets/. Not the search
+# Saves data/ (recordings, transcripts, voices, journal) and secrets/. Not the search
 # database: the RAG rebuilds it from data/transcripts.
 #   RESTIC_REPOSITORY  where to: an external disk (/media/…/bigbro), another machine
-#                      (sftp:user@host:/path), an object storage (s3:…). Must be off this machine.
+#                      (sftp:user@host:/path), an object storage (s3:…). Off this machine to survive a
+#                      disk failure; a folder on the same disk only guards against deletion and corruption.
 #   secrets/restic-password  the encryption password. Keep a copy elsewhere (password manager):
 #                      without it the backup cannot be read.
 # Usage: ./backup.sh init (once), ./backup.sh (daily, cron), ./backup.sh restore-test.
