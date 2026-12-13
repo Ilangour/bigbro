@@ -53,6 +53,9 @@ ref = [seg(0, 10, "ilan"), seg(10, 20, "SPEAKER_00")]
 assert same_speaker(ref, [seg(0, 10, "ilan"), seg(10, 20, "SPEAKER_03")]) == 1      # renumbered: same person
 assert same_speaker(ref, [seg(0, 20, "SPEAKER_01")]) == 0.5                          # two people merged
 assert same_speaker(ref, [seg(0, 10, "SPEAKER_00"), seg(10, 20, "ilan")]) == 0       # names must match
+assert same_speaker([seg(0, 10, "ilan"), seg(10, 20, "Arthur")],
+                    [seg(0, 10, "ilan"), seg(10, 20, "SPEAKER_04")], known={"ilan"}) == 1  # named by hand
+assert same_speaker([seg(0, 10, "ilan")], [seg(0, 10, "SPEAKER_04")], known={"ilan"}) == 0   # voice not recognised
 print("ok bench measures")
 from bench import symptoms
 assert symptoms([{"start": 0, "end": 2, "text": "Qu'est-ce que j'ai dit ?"}, {"start": 2, "end": 4, "text": "qu'est-ce que j'ai dit"},

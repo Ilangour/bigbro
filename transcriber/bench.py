@@ -6,7 +6,7 @@ seconds of computing, word error rate, and share of speech given to the same spe
 Run from infra/compose, with the working tree's code (the machine should be otherwise idle):
   docker compose run --rm -v ../../transcriber:/app transcriber python bench.py excerpts
   docker compose run --rm -v ../../transcriber:/app transcriber python bench.py reference
-  docker compose run --rm -v ../../transcriber:/app transcriber python bench.py run "<what changed>"
+  docker compose run --rm -v ../../transcriber:/app transcriber python bench.py run "<what changed>" [excerpt…]
 Results are appended to data/bench/results.jsonl (private: data/ is never committed).
 Passages corrected by ear with correct.py (data/bench/truth) are the true reference: "true err."
 and "true spk." compare only those, so they also catch errors the reference pipeline makes itself."""
@@ -45,17 +45,20 @@ def wer(ref, hyp):
     return prev[-1] / max(len(ref), 1)
 
 
-def same_speaker(ref, hyp):
+def same_speaker(ref, hyp, known=None):
     """Share of the reference's speech seconds given to the same speaker. Known voices (names)
     must match exactly; anonymous labels (SPEAKER_xx) may be numbered differently, so each
-    anonymous hypothesis label is matched to the anonymous reference label it overlaps most."""
+    anonymous hypothesis label is matched to the reference label it overlaps most, unless that
+    label is a known voice. known: the known voices (default: every label that is not SPEAKER_xx);
+    a corrected reference names unknown people too (Arthur), who are then matched like SPEAKER_xx."""
+    is_known = (lambda a: not a.startswith("SPEAKER_")) if known is None else (lambda a: a in known)
     def per_second(segments):
         return {s: seg["speaker"] for seg in segments for s in range(int(seg["start"]), int(seg["end"]))}
     r, h = per_second(ref), per_second(hyp)
     pairs = [(r[s], h.get(s)) for s in r if r[s]]
     # ponytail: greedy matching by overlap, enough for 2-4 voices; Hungarian matching if it ever misleads.
     match = {}
-    anonymous = [(a, b) for a, b in pairs if b and a.startswith("SPEAKER_") and b.startswith("SPEAKER_")]
+    anonymous = [(a, b) for a, b in pairs if b and not is_known(a) and b.startswith("SPEAKER_")]
     for (a, b), _ in Counter(anonymous).most_common():
         if b not in match and a not in match.values():
             match[b] = a
@@ -79,7 +82,8 @@ def against_truth(truth, hyp):
         return None, None
     lo, hi = min(s["start"] for s in checked), max(s["end"] for s in checked)
     inside = [s for s in hyp if lo <= (s["start"] + s["end"]) / 2 <= hi]
-    return round(wer(words(checked), words(inside)), 4), round(same_speaker(checked, hyp), 4)
+    known = {p.name for p in t.VOICES.iterdir() if p.is_dir()} if t.VOICES.exists() else set()
+    return round(wer(words(checked), words(inside)), 4), round(same_speaker(checked, hyp, known), 4)
 
 
 def excerpts():
@@ -93,15 +97,15 @@ def excerpts():
         print(f"{name}: {len(audio) / 16000:.0f} s from {source} at {start} s")
 
 
-def transcribe_all(out):
+def transcribe_all(out, names=tuple(EXCERPTS)):
     from faster_whisper import WhisperModel
     whisper = WhisperModel(t.WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=t.THREADS)
     diarizer = t.load_diarizer()
     voices = t.load_voices(diarizer)
     t.OUT = out  # process() writes there instead of data/transcripts
-    for name in EXCERPTS:
+    for name in names:
         t.process(BENCH / "audio" / f"{name}.wav", whisper, diarizer, voices)
-    return {name: json.loads((out / f"{name}.json").read_text()) for name in EXCERPTS}
+    return {name: json.loads((out / f"{name}.json").read_text()) for name in names}
 
 
 def main():
@@ -117,7 +121,7 @@ def main():
         label = sys.argv[2]
         runs = BENCH / "runs" / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         t0 = time.monotonic()
-        got = transcribe_all(runs)
+        got = transcribe_all(runs, sys.argv[3:] or tuple(EXCERPTS))
         result = {"label": label, "date": datetime.now().isoformat(timespec="seconds"),
                   "total_seconds": round(time.monotonic() - t0), "excerpts": {}}
         print(f"\n{label}\n{'excerpt':8} {'transcr.':>9} {'speakers':>9} {'word err.':>10} {'same speaker':>13} "
