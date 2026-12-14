@@ -12,6 +12,8 @@ services:
       - ./secrets/htpasswd:/secrets/htpasswd:ro
     ports:
       - "127.0.0.1:${WEBDAV_PORT:-8090}:8080"
+    environment:
+      DEFAULT_OWNER: "${DEFAULT_OWNER:-me}"  # login allowed at the top of the inbox, besides bigbro
     restart: unless-stopped
 
   # Transcribes each stable recording in data/inbox (faster-whisper + pyannote, CPU).

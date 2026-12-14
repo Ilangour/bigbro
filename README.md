@@ -81,7 +81,7 @@ infra/compose/add-user.sh alice   # login in secrets/users/alice.txt, search tok
 node app/pair.mjs alice           # QR code for alice's phone: her uploads go to .../alice/
 ```
 
-The login made by `gen-password.sh` (`bigbro`) uploads to the top of the inbox. Its recordings, and
+The login made by `gen-password.sh` (`bigbro`, or the name given to it, then also set as `DEFAULT_OWNER`) uploads to the top of the inbox. Its recordings, and
 everything transcribed before users existed, belong to `DEFAULT_OWNER` (default `me`): set it in
 `infra/compose/.env` (`DEFAULT_OWNER=yourname`) before upgrading an existing install. On start, the
 transcriber moves the earlier files into that user's folders and the search index renames them, without
