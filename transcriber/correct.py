@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BENCH = HERE.parent / "data" / "bench"
-EXCERPTS = ("calm", "voices", "ilan")
+EXCERPTS = ("calm", "voices", "ilan", "meeting")
 
 
 def start_text(name):

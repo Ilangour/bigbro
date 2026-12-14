@@ -1,11 +1,11 @@
 """Speed and quality bench: does a change make transcription faster without losing quality?
 
-Three 10 min excerpts of real days (calm, many voices, Ilan speaking), cut once from data/done.
+10 min excerpts of real days (calm, many voices, Ilan speaking, a one-to-one), cut once from data/done.
 The reference is the most precise pipeline (whole file diarized); each run is compared to it:
 seconds of computing, word error rate, and share of speech given to the same speaker.
 Run from infra/compose, with the working tree's code (the machine should be otherwise idle):
   docker compose run --rm -v ../../transcriber:/app transcriber python bench.py excerpts
-  docker compose run --rm -v ../../transcriber:/app transcriber python bench.py reference
+  docker compose run --rm -v ../../transcriber:/app transcriber python bench.py reference [excerpt…]
   docker compose run --rm -v ../../transcriber:/app transcriber python bench.py run "<what changed>" [excerpt…]
 Results are appended to data/bench/results.jsonl (private: data/ is never committed).
 Passages corrected by ear with correct.py (data/bench/truth) are the true reference: "true err."
@@ -26,6 +26,7 @@ EXCERPTS = {  # name: (recording in data/done, start in seconds); 600 s each
     "calm": ("2026-12-10_08-21-58 01.m4a", 300),        # ~25% speech, 2 voices
     "voices": ("2026-12-10_08-21-58 02.m4a", 0),        # ~85% speech, 4 voices
     "ilan": ("2026-12-09_09-47-09 1.m4a", 900),         # ~85% speech, Ilan ~8 min
+    "meeting": ("2026-12-11_09-32-08 05.m4a", 115),     # one-to-one, the other voice far from the phone
 }
 LENGTH_S = 600
 
@@ -92,6 +93,8 @@ def excerpts():
     from faster_whisper import decode_audio
     (BENCH / "audio").mkdir(parents=True, exist_ok=True)
     for name, (source, start) in EXCERPTS.items():
+        if (BENCH / "audio" / f"{name}.wav").exists():
+            continue  # cut once: the corrections refer to these exact samples
         audio = decode_audio(str(t.DONE / source), sampling_rate=16000)[start * 16000:(start + LENGTH_S) * 16000]
         with wave.open(str(BENCH / "audio" / f"{name}.wav"), "wb") as w:
             w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
@@ -118,7 +121,7 @@ def main():
         excerpts()
     elif sys.argv[1] == "reference":
         t.speech_spans = lambda segments, total, pad=1.0: [[0.0, total]]  # always the whole file
-        transcribe_all(BENCH / "reference")
+        transcribe_all(BENCH / "reference", sys.argv[2:] or tuple(EXCERPTS))
     elif sys.argv[1] == "run":
         label = sys.argv[2]
         runs = BENCH / "runs" / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
