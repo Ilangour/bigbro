@@ -69,3 +69,23 @@ hyp = [{"start": 0, "end": 5, "speaker": "ilan", "text": "le bateau rentre"},
 assert against_truth(truth, hyp) == (0, 1)              # unchecked passage ignored
 assert against_truth([dict(truth[0], checked=False)], hyp) == (None, None)
 print("ok truth")
+
+# One folder per owner; files at the top of the inbox and of older installs belong to DEFAULT_OWNER
+import tempfile
+from pathlib import Path
+import transcriber as t
+with tempfile.TemporaryDirectory() as d:
+    d = Path(d)
+    t.INBOX, t.OUT, t.DONE, t.FAILED, t.VOICES = (d / n for n in ("inbox", "transcripts", "done", "failed", "voices"))
+    t.DEFAULT_OWNER = "ilan"
+    for f in ("inbox/a.m4a", "inbox/.tmp.m4a", "inbox/note.txt", "inbox/bob/b.m4a", "inbox/Bad Name/c.m4a",
+              "transcripts/a.json", "done/a.m4a", "voices/ilan/1.m4a", "voices/alice/2.m4a"):
+        (d / f).parent.mkdir(parents=True, exist_ok=True)
+        (d / f).write_bytes(b"x")
+    assert [(o, p.name) for o, p in t.pending()] == [("ilan", "a.m4a"), ("bob", "b.m4a")]
+    t.move_to_owner_folders()
+    assert sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "inbox" not in p.parts) == [
+        "done/ilan/a.m4a", "transcripts/ilan/a.json", "voices/ilan/alice/2.m4a", "voices/ilan/ilan/1.m4a"]
+    t.move_to_owner_folders()  # nothing left to move: unchanged
+    assert (d / "voices/ilan/ilan/1.m4a").exists() and not (d / "voices/ilan/ilan/ilan").exists()
+print("ok owners")

@@ -50,3 +50,12 @@ assert upload_gaps(files) == [{"recording": R, "last_part_seen": 5,
 assert upload_gaps([]) == []
 
 print("ok")
+
+# Tokens: each one opens its owner's data only
+from rag import who_holds
+known = {b"a" * 32: "ilan", b"b" * 32: "bob"}
+assert who_holds(b"Bearer " + b"b" * 32, known) == "bob"
+assert who_holds(b"Bearer " + b"a" * 32, known) == "ilan"
+assert who_holds(b"Bearer " + b"c" * 32, known) is None
+assert who_holds(b"", known) is None and who_holds(b"Bearer ", {}) is None
+print("ok tokens")

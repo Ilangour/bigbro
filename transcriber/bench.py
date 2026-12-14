@@ -78,7 +78,8 @@ def symptoms(segments):
 def against_truth(truth, hyp):
     """Word error and same speaker on the passages checked by ear only: the hypothesis segments
     whose middle falls between the first and last checked segment."""
-    known = {p.name for p in t.VOICES.iterdir() if p.is_dir()} if t.VOICES.exists() else set()
+    mine = t.VOICES / t.DEFAULT_OWNER
+    known = {p.name for p in mine.iterdir() if p.is_dir()} if mine.exists() else set()
     by_case = {k.lower(): k for k in known}  # typed by hand: "Ilan" is the known voice "ilan"
     checked = [dict(s, speaker=by_case.get((s["speaker"] or "").strip().lower(), s["speaker"]))
                for s in truth if s.get("checked")]
@@ -95,7 +96,7 @@ def excerpts():
     for name, (source, start) in EXCERPTS.items():
         if (BENCH / "audio" / f"{name}.wav").exists():
             continue  # cut once: the corrections refer to these exact samples
-        audio = decode_audio(str(t.DONE / source), sampling_rate=16000)[start * 16000:(start + LENGTH_S) * 16000]
+        audio = decode_audio(str(t.DONE / t.DEFAULT_OWNER / source), sampling_rate=16000)[start * 16000:(start + LENGTH_S) * 16000]
         with wave.open(str(BENCH / "audio" / f"{name}.wav"), "wb") as w:
             w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
             w.writeframes((audio.clip(-1, 1) * 32767).astype("<i2").tobytes())
@@ -106,7 +107,7 @@ def transcribe_all(out, names=tuple(EXCERPTS)):
     from faster_whisper import WhisperModel
     whisper = WhisperModel(t.WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=t.THREADS)
     diarizer = t.load_diarizer()
-    voices = t.load_voices(diarizer)
+    voices = t.load_voices(diarizer, t.VOICES / t.DEFAULT_OWNER)
     t.OUT = out  # process() writes there instead of data/transcripts
     for name in names:
         t.process(BENCH / "audio" / f"{name}.wav", whisper, diarizer, voices)

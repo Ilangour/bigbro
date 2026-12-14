@@ -15,7 +15,7 @@ for service in webdav transcriber db rag; do
 done
 
 # Stuck transcriber: recordings wait and no transcript was written for 1 h (a part takes ~10-25 min).
-waiting=$(find "$DATA/inbox" -maxdepth 1 -type f -size +0 ! -name '.*' | wc -l)
+waiting=$(find "$DATA/inbox" -maxdepth 2 -type f -size +0 ! -name '.*' | wc -l)
 if [ "$waiting" -gt 0 ] && [ -z "$(find "$DATA/transcripts" -type f -mmin -60 | head -1)" ]; then
   add "$waiting recording(s) waiting and no transcript for 1 h: is the transcriber stuck?"
 fi

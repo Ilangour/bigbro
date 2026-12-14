@@ -23,7 +23,7 @@ rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
 ## What each part does
 
 - **transcriber/**: takes each audio file once it is stable (size unchanged for 30 s, empty files ignored),
-  transcribes it, assigns speakers and recognises known voices (samples in `data/voices/<name>/`).
+  transcribes it, assigns speakers and recognises known voices (samples in `data/voices/<user>/<name>/`).
   Handles recordings split into 15-minute parts (`YYYY-MM-DD_HH-MM-SS N.m4a`, recording start time and
   part number) to date each part (`SPLIT_S` in `transcriber/transcriber.py`).
 - **rag/**: indexes the transcripts into Postgres and exposes three MCP tools:
@@ -69,6 +69,23 @@ through TestFlight (Apple Developer account needed) or as an APK on Android. Its
 
 `app/patches/` fixes expo-audio on Android (applied by `npm install`, and the module is built from source):
 without it, Android 14+ silences the microphone when the app starts the next part from the background.
+
+## Several users
+
+Each user has their own login, upload folder, transcripts, known voices and search token: no one can
+upload to, read or search another user's recordings (Apache only lets a login write to the folder of
+the same name, and the search only returns the passages of the token's owner).
+
+```bash
+infra/compose/add-user.sh alice   # login in secrets/users/alice.txt, search token in secrets/mcp-tokens/alice
+node app/pair.mjs alice           # QR code for alice's phone: her uploads go to .../alice/
+```
+
+The login made by `gen-password.sh` (`bigbro`) uploads to the top of the inbox. Its recordings, and
+everything transcribed before users existed, belong to `DEFAULT_OWNER` (default `me`): set it in
+`infra/compose/.env` (`DEFAULT_OWNER=yourname`) before upgrading an existing install. On start, the
+transcriber moves the earlier files into that user's folders and the search index renames them, without
+transcribing or indexing anything again.
 
 ## Install with Ansible
 

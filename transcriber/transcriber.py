@@ -1,8 +1,14 @@
 """BigBro: transcribes (faster-whisper) and assigns speakers (pyannote) for each
-stable recording in data/inbox. One file at a time."""
+stable recording in data/inbox. One file at a time.
+
+Each user (owner) has their own folder everywhere: inbox/<owner>/ (where their login can
+upload, webdav/httpd.conf), transcripts/<owner>/, done/<owner>/, failed/<owner>/ and
+voices/<owner>/<name>/. Files at the top of inbox/ belong to DEFAULT_OWNER (the single-user
+login of earlier installs)."""
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from datetime import datetime, timedelta
@@ -10,7 +16,9 @@ from pathlib import Path
 
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 INBOX, OUT, DONE, FAILED = DATA / "inbox", DATA / "transcripts", DATA / "done", DATA / "failed"
-VOICES = DATA / "voices"  # voices/<name>/*.m4a: samples where <name> speaks alone
+VOICES = DATA / "voices"  # voices/<owner>/<name>/*.m4a: samples where <name> speaks alone
+DEFAULT_OWNER = os.environ.get("DEFAULT_OWNER", "me")
+OWNER = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")  # same rule as infra/compose/add-user.sh
 # ponytail: cosine similarity threshold set by hand; recalibrate on real days.
 VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", "0.6"))
 # Sensitivity of the Silero silence filter (faster-whisper default 0.5): lower = keeps faint voices
@@ -95,13 +103,13 @@ def diarize(diarizer, audio):
     return diarizer({"waveform": torch.from_numpy(audio)[None], "sample_rate": 16000})
 
 
-def load_voices(diarizer):
-    """Mean (normalised) embedding of each known voice, from its samples.
-    In each sample, the speaker who talks the longest is kept."""
+def load_voices(diarizer, folder):
+    """Mean (normalised) embedding of each known voice in folder (voices/<owner>), from its
+    samples. In each sample, the speaker who talks the longest is kept."""
     import numpy as np
     from faster_whisper import decode_audio
     voices = {}
-    for folder in sorted(p for p in VOICES.glob("*") if p.is_dir()):
+    for folder in sorted(p for p in folder.glob("*") if p.is_dir()):
         embs = []
         for f in sorted(folder.iterdir()):
             if f.suffix.lower() not in AUDIO_EXT:
@@ -192,7 +200,33 @@ def load_diarizer():
         return None
 
 
-def process(path, whisper, diarizer, voices):
+def pending():
+    """(owner, recording) for each audio file of the inbox, its top level being DEFAULT_OWNER's."""
+    for path in sorted(INBOX.glob("*")) + sorted(INBOX.glob("*/*")):
+        owner = DEFAULT_OWNER if path.parent == INBOX else path.parent.name
+        if path.is_file() and path.suffix.lower() in AUDIO_EXT and not path.name.startswith(".") \
+                and OWNER.fullmatch(owner):
+            yield owner, path
+
+
+def move_to_owner_folders():
+    """Installs from before owners kept everything at the top of transcripts/, done/, failed/
+    and voices/<name>/: moved once into DEFAULT_OWNER's folders (mtimes kept, the index follows)."""
+    for top in (OUT, DONE, FAILED):
+        for f in [p for p in top.glob("*") if p.is_file()]:
+            (top / DEFAULT_OWNER).mkdir(parents=True, exist_ok=True)
+            f.rename(top / DEFAULT_OWNER / f.name)
+    # A voice folder holds audio, an owner folder holds folders. Via a temporary name: the voice
+    # may bear the owner's name (voices/ilan/ -> voices/ilan/ilan/).
+    for name in [p for p in VOICES.glob("*") if p.is_dir() and any(f.suffix.lower() in AUDIO_EXT for f in p.iterdir())]:
+        moving = name.rename(VOICES / f".moving-{name.name}")
+        (VOICES / DEFAULT_OWNER).mkdir(parents=True, exist_ok=True)
+        moving.rename(VOICES / DEFAULT_OWNER / name.name)
+        log.info("Moved voice %s to voices/%s/", name.name, DEFAULT_OWNER)
+
+
+def process(path, whisper, diarizer, voices, out=None):
+    out = out or OUT
     import numpy as np
     from faster_whisper import decode_audio
 
@@ -233,8 +267,8 @@ def process(path, whisper, diarizer, voices):
     t2 = time.monotonic()
 
     start = started_at(path)
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / f"{path.stem}.json").write_text(json.dumps({
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{path.stem}.json").write_text(json.dumps({
         "source": path.name,
         "started_at": start.isoformat() if start else None,
         "audio_seconds": round(info.duration, 2),
@@ -247,7 +281,7 @@ def process(path, whisper, diarizer, voices):
         "segments": segments,
     }, ensure_ascii=False, indent=2))
     base = start or datetime.min  # undated name: the time shown is the offset in the file
-    (OUT / f"{path.stem}.txt").write_text("".join(
+    (out / f"{path.stem}.txt").write_text("".join(
         f"[{base + timedelta(seconds=s['start']):%H:%M:%S}] {s['speaker'] or '?'} : {s['text']}\n" for s in segments))
     log.info("%s: %.0f s of audio, transcription %.1f s (x%.2f), diarization %s, %d segments",
              path.name, info.duration, t1 - t0, (t1 - t0) / max(info.duration, 1e-9),
@@ -258,34 +292,34 @@ def process(path, whisper, diarizer, voices):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     os.nice(10)
+    move_to_owner_folders()  # first, before the models load: the RAG finds the files at their new place
     from faster_whisper import WhisperModel
     logging.getLogger("httpx").setLevel(logging.WARNING)  # otherwise one line per download request
     log.info("Loading %s (CPU, int8, %d threads)…", WHISPER_MODEL, THREADS)
     whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=THREADS)
     diarizer = load_diarizer()
-    voices = load_voices(diarizer) if diarizer else {}
+    voices = {}  # owner -> known voices, loaded on their first recording (restart after adding a voice)
     log.info("Watching %s every %d s", INBOX, POLL_S)
 
     sizes = {}  # size seen at the previous poll
     while True:
-        for path in sorted(INBOX.iterdir()):
-            if path.suffix.lower() not in AUDIO_EXT or path.name.startswith("."):
-                continue
+        for owner, path in pending():
             st = path.stat()
             # empty file = upload started but no data yet: never touched
-            if st.st_size == 0 or sizes.get(path.name) != st.st_size or time.time() - st.st_mtime < STABLE_S:
-                sizes[path.name] = st.st_size  # still uploading: look again next round
+            if st.st_size == 0 or sizes.get(path) != st.st_size or time.time() - st.st_mtime < STABLE_S:
+                sizes[path] = st.st_size  # still uploading: look again next round
                 continue
-            sizes.pop(path.name)
+            sizes.pop(path)
             if not diarizer:  # the token may arrive after startup
                 diarizer = load_diarizer()
-                voices = load_voices(diarizer) if diarizer else {}
+            if diarizer and owner not in voices:
+                voices[owner] = load_voices(diarizer, VOICES / owner)
             try:
-                process(path, whisper, diarizer, voices)
-                dest = DONE
+                process(path, whisper, diarizer, voices.get(owner, {}), OUT / owner)
+                dest = DONE / owner
             except Exception as e:
-                log.exception("Failed on %s", path.name)
-                dest = FAILED
+                log.exception("Failed on %s/%s", owner, path.name)
+                dest = FAILED / owner
                 dest.mkdir(parents=True, exist_ok=True)
                 (dest / f"{path.name}.error.txt").write_text(f"{type(e).__name__}: {e}\n")
             dest.mkdir(parents=True, exist_ok=True)

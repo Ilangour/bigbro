@@ -1,6 +1,9 @@
 """BigBro RAG: indexes data/transcripts into Postgres (full text + pgvector) and serves
 search over MCP (HTTP + Bearer token). A single process: one indexer thread + the server.
-The server only retrieves passages; Claude writes the answers."""
+The server only retrieves passages; Claude writes the answers.
+Each user (owner) has their own token and only ever sees their own transcripts
+(data/transcripts/<owner>/)."""
+import contextvars
 import hmac
 import json
 import logging
@@ -15,6 +18,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 TRANSCRIPTS = Path(os.environ.get("TRANSCRIPTS_DIR", "/data/transcripts"))
+DEFAULT_OWNER = os.environ.get("DEFAULT_OWNER", "me")  # owner of the single-user token and install
+owner = contextvars.ContextVar("owner")  # set per request by BearerAuth, read by the tools
 MIGRATIONS = Path(__file__).parent / "migrations"
 MODEL = "BAAI/bge-m3"  # dense, 1024 dimensions (= vector(1024) in the migration)
 MODEL_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
@@ -92,11 +97,15 @@ def upload_gaps(files):
     return report
 
 
-def scan_uploads(data=TRANSCRIPTS.parent):
-    """Reads data/failed, data/inbox and data/transcripts for upload_gaps()."""
-    files = [(p.stem, "failed") for p in (data / "failed").glob("*")]
-    files += [(p.stem, "waiting" if p.stat().st_size else "empty") for p in (data / "inbox").glob("*")]
-    files += [(p.stem, "transcribed") for p in TRANSCRIPTS.glob("*.json")]
+def scan_uploads(who, data=TRANSCRIPTS.parent):
+    """Reads who's data/failed, data/inbox and data/transcripts folders for upload_gaps()
+    (the top of the inbox is the default owner's)."""
+    inbox = [p for p in (data / "inbox" / who).glob("*") if p.is_file()]
+    if who == DEFAULT_OWNER:
+        inbox += [p for p in (data / "inbox").glob("*") if p.is_file()]
+    files = [(p.stem, "failed") for p in (data / "failed" / who).glob("*")]
+    files += [(p.stem, "waiting" if p.stat().st_size else "empty") for p in inbox]
+    files += [(p.stem, "transcribed") for p in (TRANSCRIPTS / who).glob("*.json")]
     return upload_gaps(files)
 
 
@@ -127,6 +136,7 @@ def db():
 
 def migrate():
     with db() as conn:
+        conn.execute("SELECT set_config('bigbro.default_owner', %s, false)", (DEFAULT_OWNER,))  # 002_owners.sql
         conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations "
                      "(version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
         done = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
@@ -154,8 +164,9 @@ def embed(texts):
 
 # --- Indexing ----------------------------------------------------------------------------
 
-def index_file(path, mtime):
-    """(Re)indexes one transcriber JSON: everything about it is replaced in one transaction."""
+def index_file(path, mtime, name):
+    """(Re)indexes one transcriber JSON, named "<owner>/<file>.json" in the index: everything
+    about it is replaced in one transaction."""
     doc = json.loads(path.read_text())
     started_at = datetime.fromisoformat(doc["started_at"])
     segments = [s for s in doc["segments"] if s["text"].strip()]
@@ -164,17 +175,17 @@ def index_file(path, mtime):
     for i in range(0, len(passages), 8):  # in batches: a search can slip in between two
         vectors += embed([p["text"] for p in passages[i:i + 8]])
     with db() as conn, conn.cursor() as cur:
-        cur.execute("DELETE FROM files WHERE name = %s", (path.name,))  # cascade: segments, passages
+        cur.execute("DELETE FROM files WHERE name = %s", (name,))  # cascade: segments, passages
         cur.execute("INSERT INTO files (name, mtime, started_at, audio_seconds) VALUES (%s, %s, %s, %s)",
-                    (path.name, mtime, started_at, doc.get("audio_seconds")))
+                    (name, mtime, started_at, doc.get("audio_seconds")))
         cur.executemany(
             "INSERT INTO segments (file, start_at, end_at, speaker, text) VALUES (%s, %s, %s, %s, %s)",
-            [(path.name, started_at + timedelta(seconds=s["start"]), started_at + timedelta(seconds=s["end"]),
+            [(name, started_at + timedelta(seconds=s["start"]), started_at + timedelta(seconds=s["end"]),
               s.get("speaker"), s["text"].strip()) for s in segments])
         cur.executemany(
             "INSERT INTO passages (file, start_at, end_at, speakers, text, embedding) "
             "VALUES (%s, %s, %s, %s, %s, %s::vector)",
-            [(path.name, p["start_at"], p["end_at"], p["speakers"], p["text"], str(v))
+            [(name, p["start_at"], p["end_at"], p["speakers"], p["text"], str(v))
              for p, v in zip(passages, vectors)])
     return len(segments), len(passages)
 
@@ -186,14 +197,14 @@ def indexer():
             embed(["."])  # loads the model (downloaded on first start)
             with db() as conn:
                 known = dict(conn.execute("SELECT name, mtime FROM files").fetchall())
-            present = {p.name: p for p in TRANSCRIPTS.glob("*.json")}
+            present = {f"{p.parent.name}/{p.name}": p for p in TRANSCRIPTS.glob("*/*.json")}
             for name, path in sorted(present.items()):
                 mtime = path.stat().st_mtime
                 if mtime in (known.get(name), unreadable.get(name)):
                     continue
                 t0 = time.monotonic()
                 try:
-                    n_seg, n_pas = index_file(path, mtime)
+                    n_seg, n_pas = index_file(path, mtime, name)
                 except (ValueError, KeyError, TypeError, AttributeError, OSError):
                     # JSON unreadable or still being written: retried as soon as its mtime changes.
                     log.exception("unreadable transcript, skipped: %s", name)
@@ -221,7 +232,8 @@ mcp = MCPServer("bigbro", instructions=(
 
 PASSAGE_FILTER = """(%(since)s::timestamptz IS NULL OR end_at >= %(since)s::timestamptz)
     AND (%(until)s::timestamptz IS NULL OR start_at < %(until)s::timestamptz)
-    AND (%(speaker)s::text IS NULL OR lower(%(speaker)s::text) = ANY(lower(speakers::text)::text[]))"""
+    AND (%(speaker)s::text IS NULL OR lower(%(speaker)s::text) = ANY(lower(speakers::text)::text[]))
+    AND owner = %(owner)s"""
 
 
 @mcp.tool()
@@ -241,7 +253,7 @@ def search(query: str, since: str | None = None, until: str | None = None,
     score (RRF fusion, only useful to compare passages with each other)."""
     limit = max(1, min(limit, 50))
     params = {"q": query, "vec": str(embed([query])[0]), "n": limit * 4, "speaker": speaker or None,
-              "since": parse_when(since), "until": parse_when(until, end=True)}
+              "since": parse_when(since), "until": parse_when(until, end=True), "owner": owner.get()}
     with db() as conn:
         # Native in pgvector >= 0.8: keeps scanning the index when filters discard neighbours.
         conn.execute("SET hnsw.iterative_scan = relaxed_order")
@@ -261,7 +273,7 @@ def search(query: str, since: str | None = None, until: str | None = None,
         fused = rrf([by_meaning, by_words])[:limit]
         rows = {r[0]: r[1:] for r in conn.execute(
             f"SELECT id, to_char(start_at, '{TS}'), to_char(end_at, '{TS}'), speakers, text, file "
-            "FROM passages WHERE id = ANY(%s)", ([i for i, _ in fused],))}
+            "FROM passages WHERE id = ANY(%s) AND owner = %s", ([i for i, _ in fused], owner.get()))}
     return {"passages": [
         {"start": rows[i][0], "end": rows[i][1], "speakers": rows[i][2], "text": rows[i][3],
          "file": rows[i][4], "score": round(score, 4)} for i, score in fused]}
@@ -281,11 +293,11 @@ def transcript(since: str, until: str, speaker: str | None = None) -> dict:
     with db() as conn:
         rows = conn.execute(
             f"""SELECT to_char(start_at, '{TS}'), coalesce(speaker, 'unknown'), text FROM segments
-                WHERE start_at >= %(since)s::timestamptz AND start_at < %(until)s::timestamptz
+                WHERE owner = %(owner)s AND start_at >= %(since)s::timestamptz AND start_at < %(until)s::timestamptz
                   AND (%(speaker)s::text IS NULL OR lower(speaker) = lower(%(speaker)s::text))
                 ORDER BY start_at, id""",
             {"since": parse_when(since), "until": parse_when(until, end=True),
-             "speaker": speaker or None}).fetchall()
+             "speaker": speaker or None, "owner": owner.get()}).fetchall()
     lines, size, resume = [], 0, None
     for start, who, text in rows:
         line = f"[{start}] {who} : {text}"
@@ -311,29 +323,55 @@ def days() -> dict:
             """SELECT to_char(date_trunc('day', start_at), 'YYYY-MM-DD'), to_char(min(start_at), 'HH24:MI'),
                       to_char(max(end_at), 'HH24:MI'), round(sum(extract(epoch FROM end_at - start_at)))::int,
                       count(*), array_agg(DISTINCT coalesce(speaker, 'unknown'))
-               FROM segments GROUP BY 1 ORDER BY 1""").fetchall()
+               FROM segments WHERE owner = %s GROUP BY 1 ORDER BY 1""", (owner.get(),)).fetchall()
     return {"days": [
         {"day": r[0], "first_speech": r[1], "last_speech": r[2], "speech_seconds": r[3],
          "segments": r[4], "speakers": r[5]} for r in rows],
-        "upload_problems": scan_uploads()}
+        "upload_problems": scan_uploads(owner.get())}
 
 
 # --- Server ------------------------------------------------------------------------------
 
-class BearerAuth:
-    """Rejects (401) any HTTP request without the right "Authorization: Bearer …" token."""
+def tokens():
+    """token -> owner: secrets/mcp-tokens/<owner> files (infra/compose/add-user.sh), plus the
+    single-user token of earlier installs for the default owner. Read on each request, so a new
+    user needs no restart; tokens under 32 characters are ignored."""
+    found = {}
+    legacy = Path(os.environ["MCP_TOKEN_FILE"])
+    folder = Path(os.environ.get("MCP_TOKENS_DIR", "/run/secrets/mcp-tokens"))
+    for path, who in [(legacy, DEFAULT_OWNER)] + [(p, p.name) for p in sorted(folder.glob("*"))]:
+        token = path.read_bytes().strip() if path.is_file() else b""
+        if len(token) >= 32:
+            found[token] = who
+    return found
 
-    def __init__(self, app, token):
-        self.app, self.expected = app, b"Bearer " + token
+
+def who_holds(header, known):
+    """The owner whose token is in the "Authorization: Bearer …" header, else None. Compares
+    with every token in constant time (no early exit that would leak which one matched)."""
+    match = None
+    for token, who in known.items():
+        if hmac.compare_digest(header, b"Bearer " + token):
+            match = who
+    return match
+
+
+class BearerAuth:
+    """Rejects (401) any HTTP request without a known "Authorization: Bearer …" token; else runs
+    it as the token's owner."""
+
+    def __init__(self, app):
+        self.app = app
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
-            got = dict(scope["headers"]).get(b"authorization", b"")
-            if not hmac.compare_digest(got, self.expected):
+            who = who_holds(dict(scope["headers"]).get(b"authorization", b""), tokens())
+            if who is None:
                 await send({"type": "http.response.start", "status": 401,
                             "headers": [(b"www-authenticate", b"Bearer"), (b"content-type", b"text/plain")]})
                 await send({"type": "http.response.body", "body": b"401: missing or invalid token\n"})
                 return
+            owner.set(who)
         await self.app(scope, receive, send)
 
 
@@ -342,14 +380,13 @@ def main():
     # force=True: replaces the "rich" logger installed by the mcp SDK; only our messages are at INFO.
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s %(message)s", force=True)
     log.setLevel(logging.INFO)
-    token = Path(os.environ["MCP_TOKEN_FILE"]).read_bytes().strip()
-    if len(token) < 32:
-        raise SystemExit("MCP token missing or too short: run infra/compose/gen-password.sh")
+    if not tokens():
+        raise SystemExit("No MCP token (or too short): run infra/compose/gen-password.sh or add-user.sh")
     migrate()
     threading.Thread(target=indexer, daemon=True, name="indexer").start()
     # Stateless + JSON responses: no session to lose when the container restarts.
     app = mcp.streamable_http_app(stateless_http=True, json_response=True, host="0.0.0.0")
-    uvicorn.run(BearerAuth(app, token), host="0.0.0.0", port=8091, log_level="warning")
+    uvicorn.run(BearerAuth(app), host="0.0.0.0", port=8091, log_level="warning")
 
 
 if __name__ == "__main__":

@@ -4,3 +4,5 @@ __pycache__/
 reports/
 research_notes/
 infra/ansible/inventory.ini
+# local settings of this machine (e.g. DEFAULT_OWNER), read by docker compose
+infra/compose/.env

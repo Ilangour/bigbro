@@ -4,7 +4,7 @@
 # (to copy into the iPhone app), and its hashed version (bcrypt) in secrets/htpasswd.
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p secrets && chmod 700 secrets
+mkdir -p secrets/users secrets/mcp-tokens && chmod 700 secrets secrets/users secrets/mcp-tokens  # add-user.sh
 if [ ! -e secrets/htpasswd ]; then
   user=bigbro
   pw=$(openssl rand -base64 18 | tr -d '/+=')
@@ -16,7 +16,7 @@ fi
 for f in db-password mcp-token; do
   [ -e "secrets/$f" ] || { openssl rand -hex 32 > "secrets/$f"; echo "OK: secrets/$f created"; }
 done
-chmod 600 secrets/*
+find secrets -maxdepth 1 -type f -exec chmod 600 {} +  # files only: users/ and mcp-tokens/ stay 700
 # Read inside the Postgres container by the postgres user (uid 999); stays protected on
 # the host by the secrets/ directory being 700.
 chmod 644 secrets/db-password
