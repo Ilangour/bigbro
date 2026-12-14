@@ -29,7 +29,7 @@ TOKEN_FILE = Path(os.environ.get("HF_TOKEN_FILE", "/run/secrets/hf-token"))
 # a fixed seed makes the same file always give the same text, so two runs can be compared.
 SEED = int(os.environ.get("WHISPER_SEED", "0"))
 THREADS = int(os.environ.get("THREADS", "6"))  # leaves cores free so the machine stays usable
-WHISPER_MODEL = "large-v3-turbo"
+WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "large-v3-turbo")  # bench: phone-sized models (small, base)
 DIAR_MODEL = "pyannote/speaker-diarization-community-1"
 AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".ogg", ".opus"}
 POLL_S = 30
