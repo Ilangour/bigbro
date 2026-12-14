@@ -1,4 +1,5 @@
 """Tests speaker assignment: python test_assign.py"""
+import tempfile
 from transcriber import assign_speakers
 
 turns = [(0.0, 4.0, "SPEAKER_00"), (4.0, 9.0, "SPEAKER_01"), (9.0, 9.5, "SPEAKER_00")]
@@ -28,6 +29,9 @@ assert started_at(Path("2026-12-08_09-08-36 15.m4a")).strftime("%H:%M:%S") == "1
 assert started_at(Path("2026-12-08_09-08-36 1.m4a")).strftime("%H:%M:%S") == "09:08:36"
 assert started_at(Path("2026-12-07_20-30-16.m4a")).strftime("%H:%M:%S") == "20:30:16"
 assert started_at(Path("memo.m4a")) is None
+with tempfile.TemporaryDirectory() as d:  # part 1 already transcribed: its real length wins
+    (Path(d) / "2026-12-14_08-13-53 1.json").write_text('{"audio_seconds": 1801.0}')
+    assert started_at(Path("2026-12-14_08-13-53 12.m4a"), Path(d)).strftime("%H:%M:%S") == "13:43:53"
 print("ok chunk times")
 
 # Diarization on speech only: intervals and time mapping back to the file
@@ -71,7 +75,6 @@ assert against_truth([dict(truth[0], checked=False)], hyp) == (None, None)
 print("ok truth")
 
 # One folder per owner; files at the top of the inbox and of older installs belong to DEFAULT_OWNER
-import tempfile
 from pathlib import Path
 import transcriber as t
 with tempfile.TemporaryDirectory() as d:

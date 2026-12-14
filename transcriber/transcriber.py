@@ -126,16 +126,30 @@ def load_voices(diarizer, folder):
     return voices
 
 
-def started_at(path):
+def part_seconds(out, stem):
+    """Length of the parts of a split recording, measured on its part 1 already transcribed
+    (Audio Memos and the app may not split alike), else SPLIT_S. Rounded to the minute: the
+    files run a second over the setting (1801 s for 30 min)."""
+    for name in (f"{stem} 1.json", f"{stem} 01.json"):
+        try:
+            return round(json.loads((out / name).read_text())["audio_seconds"] / 60) * 60
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return SPLIT_S
+
+
+def started_at(path, out=None):
     """Start time deduced from the name, else None.
-    "2026-12-08_09-08-36 15.m4a" = 15th chunk of a split memo: memo start + 14 × SPLIT_S."""
+    "2026-12-08_09-08-36 15.m4a" = 15th part of a split recording: its start + 14 parts."""
     try:
         start = datetime.strptime(path.stem[:19], "%Y-%m-%d_%H-%M-%S")
     except ValueError:
         return None
     part = path.stem[19:].strip()
-    # ponytail: assumes fixed-length chunks (Audio Memos "Split" setting), change if the setting changes
-    return start + timedelta(seconds=(int(part) - 1) * SPLIT_S) if part.isdigit() else start
+    if not part.isdigit():
+        return start
+    n = int(part) - 1
+    return start + timedelta(seconds=n * part_seconds(out or OUT, path.stem[:19])) if n else start
 
 
 def onnx_embeddings(pipeline):
@@ -266,7 +280,7 @@ def process(path, whisper, diarizer, voices, out=None):
         assign_speakers(segments, turns)
     t2 = time.monotonic()
 
-    start = started_at(path)
+    start = started_at(path, out)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{path.stem}.json").write_text(json.dumps({
         "source": path.name,
