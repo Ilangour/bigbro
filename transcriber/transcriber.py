@@ -138,18 +138,44 @@ def part_seconds(out, stem):
     return SPLIT_S
 
 
-def started_at(path, out=None):
+def started_at(path, out=None, seconds=None):
     """Start time deduced from the name, else None.
-    "2026-12-08_09-08-36 15.m4a" = 15th part of a split recording: its start + 14 parts."""
+    "2026-12-08_09-08-36 15.m4a" = 15th part of a split recording: its start + 14 parts, unless
+    it arrived later than that (given its length in `seconds`): the recording was paused (a call,
+    lunch: 1 h 20 on 14/12), so the part ended when it arrived. Local time, as in the name (TZ)."""
     try:
         start = datetime.strptime(path.stem[:19], "%Y-%m-%d_%H-%M-%S")
     except ValueError:
         return None
     part = path.stem[19:].strip()
-    if not part.isdigit():
+    if not part.isdigit() or int(part) < 2:
         return start
-    n = int(part) - 1
-    return start + timedelta(seconds=n * part_seconds(out or OUT, path.stem[:19])) if n else start
+    out = out or OUT
+    earliest = start + timedelta(seconds=(int(part) - 1) * part_seconds(out, path.stem[:19]))
+    for name in (f"{path.stem[:19]} {int(part) - 1}.json", f"{path.stem[:19]} {int(part) - 1:02d}.json"):
+        try:  # never before the end of the previous part, which a pause may have pushed later
+            prev = json.loads((out / name).read_text())
+            earliest = max(earliest, datetime.fromisoformat(prev["started_at"]) + timedelta(seconds=prev["audio_seconds"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    if seconds is None or held_back(path, DONE / out.name):
+        return earliest
+    # ponytail: a short upload delay still dates the part late by it (seen: a few minutes);
+    # the app will name each part with its real start time
+    return max(earliest, datetime.fromtimestamp(path.stat().st_mtime) - timedelta(seconds=seconds))
+
+
+def held_back(path, done):
+    """True if iOS held the upload, so its arrival says nothing of when the part ended: other
+    parts of the recording arrived with it (10/12: 7 parts at 19:25), or a later part before it."""
+    arrived, part = path.stat().st_mtime, int(path.stem[19:])
+    for other in {*path.parent.glob(f"{path.stem[:19]} *"), *done.glob(f"{path.stem[:19]} *")}:
+        n = other.stem[19:].strip()
+        if other != path and n.isdigit() and other.suffix.lower() in AUDIO_EXT:
+            t = other.stat().st_mtime
+            if abs(t - arrived) < 120 or (int(n) > part and t < arrived):
+                return True
+    return False
 
 
 def onnx_embeddings(pipeline):
@@ -280,7 +306,7 @@ def process(path, whisper, diarizer, voices, out=None):
         assign_speakers(segments, turns)
     t2 = time.monotonic()
 
-    start = started_at(path, out)
+    start = started_at(path, out, info.duration)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{path.stem}.json").write_text(json.dumps({
         "source": path.name,

@@ -24,6 +24,7 @@ services:
     environment:
       HF_TOKEN_FILE: /run/secrets/hf-token
       THREADS: "${TRANSCRIBER_THREADS:-6}"
+      TZ: "${TZ:-Europe/Paris}"  # the phone's time zone: recording names are in local time
       DEFAULT_OWNER: "${DEFAULT_OWNER:-me}"  # owner of files at the top of data/inbox (single-user login)
       PYANNOTE_METRICS_ENABLED: "false"  # no pyannote telemetry
     volumes:

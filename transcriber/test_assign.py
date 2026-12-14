@@ -1,5 +1,7 @@
 """Tests speaker assignment: python test_assign.py"""
+import os
 import tempfile
+from datetime import datetime
 from transcriber import assign_speakers
 
 turns = [(0.0, 4.0, "SPEAKER_00"), (4.0, 9.0, "SPEAKER_01"), (9.0, 9.5, "SPEAKER_00")]
@@ -32,6 +34,19 @@ assert started_at(Path("memo.m4a")) is None
 with tempfile.TemporaryDirectory() as d:  # part 1 already transcribed: its real length wins
     (Path(d) / "2026-12-14_08-13-53 1.json").write_text('{"audio_seconds": 1801.0}')
     assert started_at(Path("2026-12-14_08-13-53 12.m4a"), Path(d)).strftime("%H:%M:%S") == "13:43:53"
+    late = Path(d) / "2026-12-14_08-13-53 12.m4a"  # paused 1 h 22 before it: arrived 15:19:53
+    late.write_bytes(b"x")
+    os.utime(late, (datetime(2026, 12, 14, 15, 19, 53).timestamp(),) * 2)
+    assert started_at(late, Path(d), 794).strftime("%H:%M:%S") == "15:06:39"
+    os.utime(late, (datetime(2026, 12, 14, 13, 50, 0).timestamp(),) * 2)  # no pause: name wins
+    assert started_at(late, Path(d), 794).strftime("%H:%M:%S") == "13:43:53"
+    os.utime(late, (datetime(2026, 12, 14, 15, 19, 53).timestamp(),) * 2)
+    batch = Path(d) / "2026-12-14_08-13-53 11.m4a"  # arrived with it: iOS held both
+    batch.write_bytes(b"x")
+    os.utime(batch, (datetime(2026, 12, 14, 15, 19, 0).timestamp(),) * 2)
+    assert started_at(late, Path(d), 794).strftime("%H:%M:%S") == "13:43:53"
+    os.utime(batch, (datetime(2026, 12, 14, 15, 7, 58).timestamp(),) * 2)  # 12 min before: not held
+    assert started_at(late, Path(d), 794).strftime("%H:%M:%S") == "15:06:39"
 print("ok chunk times")
 
 # Diarization on speech only: intervals and time mapping back to the file
