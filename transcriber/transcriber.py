@@ -168,7 +168,12 @@ def process(path, whisper, diarizer, voices):
 
     speakers = {}
     if diarizer and segments:
-        spans = speech_spans(segments, info.duration)
+        # Speech as the VAD hears it, not Whisper's segment bounds: a segment can stretch over
+        # 18 min of silence ("donc voilà..." 495 -> 1564 s), which made a silent file diarized whole.
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        heard = [{"start": v["start"] / 16000, "end": v["end"] / 16000}
+                 for v in get_speech_timestamps(audio, VadOptions(threshold=VAD_THRESHOLD))]
+        spans = speech_spans(heard, info.duration)
         speech = np.concatenate([audio[int(a * 16000):int(b * 16000)] for a, b in spans])
         result = diarize(diarizer, speech)
         labels = result.speaker_diarization.labels()
