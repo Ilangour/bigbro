@@ -15,7 +15,7 @@ import {
 const OPTIONS = {
   extension: '.m4a', sampleRate: 16000, numberOfChannels: 1, bitRate: 32000,
   android: { outputFormat: 'mpeg4', audioEncoder: 'aac' },
-  ios: { outputFormat: IOSOutputFormat.MPEG4AAC, audioQuality: AudioQuality.MEDIUM },
+  ios: { outputFormat: IOSOutputFormat.MPEG4AAC, audioQuality: AudioQuality.HIGH },
   web: { mimeType: 'audio/webm', bitsPerSecond: 32000 },
 };
 // Finished parts wait here until the PC confirms it has them; a file here = not sent yet.
