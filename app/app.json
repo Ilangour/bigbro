@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "BigBro",
-    "slug": "bigbro",
+    "slug": "mulan",
     "scheme": "bigbro",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -58,6 +58,12 @@
         }
       ],
       "expo-asset"
-    ]
+    ],
+    "owner": "ilangours-team",
+    "extra": {
+      "eas": {
+        "projectId": "58cc1017-df9e-429a-a380-dd725feb1e8b"
+      }
+    }
   }
 }
