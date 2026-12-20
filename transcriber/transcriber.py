@@ -207,6 +207,8 @@ def onnx_embeddings(pipeline):
         session = ort.InferenceSession(buf.getvalue(), options, providers=["CPUExecutionProvider"])
 
         class OnnxResNet(torch.nn.Module):
+            embed_dim = torch_resnet.embed_dim  # read by pyannote when nobody speaks (np.zeros((0, dim)))
+
             def forward(self, fbank, weights=None):
                 if weights is None:
                     return torch_resnet(fbank)
