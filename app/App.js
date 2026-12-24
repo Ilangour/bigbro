@@ -218,14 +218,11 @@ export default function App() {
   if (guide) return <Guide pairing={pairing} onScan={() => setScanning(true)} onClose={() => setGuide(false)} />;
 
   const elapsed = recording && mmss(now - recording.startMs);
-  // Without a dashboard (guests, or not set up), the app is the recorder and the days.
-  const board = !pairing || !!store.data;
-  const shown = board || tab === 'record' ? tab : 'activity';
   const go = (t) => { setTab(t); setTrail([]); };
   return (
     <View style={s.screen}>
       <StatusBar style="light" />
-      {shown === 'record' ? (
+      {tab === 'record' ? (
         <ScrollView style={s.flex} contentContainerStyle={s.content}>
           <Text style={s.title} accessibilityRole="header">Enregistrer</Text>
           <View style={s.recorder}>
@@ -259,11 +256,11 @@ export default function App() {
           </Pressable>
         </ScrollView>
       ) : (
-        <Dashboard tab={shown} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} />
+        <Dashboard tab={tab} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} />
       )}
       <View style={s.tabs}>
-        {board && <Tab label="Projets" on={tab === 'projects'} onPress={() => go('projects')} />}
-        {board && <Tab label="À faire" on={tab === 'todo'} onPress={() => go('todo')} />}
+        <Tab label="Projets" on={tab === 'projects'} onPress={() => go('projects')} />
+        <Tab label="À faire" on={tab === 'todo'} onPress={() => go('todo')} />
         {/* Opens the recorder, never stops it: a stray tap must not end the day's recording. */}
         <Pressable onPress={() => go('record')} style={s.tab} accessibilityRole="tab"
           accessibilityLabel={recording ? 'Enregistrement en cours' : 'Enregistrer'} accessibilityState={{ selected: tab === 'record' }}>
@@ -271,8 +268,8 @@ export default function App() {
             {recording ? <Text style={s.micTime}>{elapsed}</Text> : <View style={s.micDot} />}
           </View>
         </Pressable>
-        <Tab label="Journées" on={shown === 'activity'} onPress={() => go('activity')} />
-        {board && <Tab label="Personnes" on={tab === 'people'} onPress={() => go('people')} />}
+        <Tab label="Journées" on={tab === 'activity'} onPress={() => go('activity')} />
+        <Tab label="Personnes" on={tab === 'people'} onPress={() => go('people')} />
       </View>
     </View>
   );

@@ -6,8 +6,9 @@ change (prompt.md) and applies the answer to the dashboard. Claude gets no tools
 checked here before they are applied. If it fails (no network, usage limit), the transcripts stay pending
 and are taken at the next run.
 
-Uses the Claude Code installed on this machine, signed in with its user's own account, or
-ANTHROPIC_API_KEY if set. The text of the transcripts is sent to Anthropic, never the audio.
+Uses the Claude Code installed on this machine: with the account of its owner for their own dashboard,
+with an API key for the others (infra/compose/secrets/anthropic-<owner>), because a Claude subscription
+is for the person who pays it. The text of the transcripts is sent to Anthropic, never the audio.
 
   dashboard.py <owner>              process what is new
   dashboard.py <owner> --skip-all   mark every present transcript as processed (existing dashboard)
@@ -18,6 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("DATA_DIR", HERE.parent / "data"))
+SECRETS = Path(os.environ.get("SECRETS_DIR", HERE.parent / "infra/compose/secrets"))
 MODEL = os.environ.get("DASHBOARD_MODEL", "opus")
 EFFORT = os.environ.get("DASHBOARD_EFFORT", "high")
 MAX_CHARS = 120_000   # of transcript per request; the rest follows in the next one
@@ -188,10 +190,22 @@ def read(path):
     return start, start + timedelta(seconds=d["audio_seconds"]), "\n".join(lines)
 
 
-def ask(request):
+def key_of(owner):
+    """The API key of this owner, or None to use the account Claude Code is signed in with. A guest
+    (login made by add-user.sh) without a key is refused."""
+    file = SECRETS / f"anthropic-{owner}"
+    key = file.read_text().strip() if file.is_file() else ""
+    if not key and (SECRETS / "users" / f"{owner}.txt").exists():
+        raise SystemExit(f"{owner} is a guest: an API key is needed in {file}")
+    return key or None
+
+
+def ask(request, key=None):
     """Claude's answer, checked against SCHEMA by Claude Code. No tools, none of the user's settings."""
     claude = shutil.which("claude") or str(Path.home() / ".local/bin/claude")
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+    if key:
+        env["ANTHROPIC_API_KEY"] = key
     with tempfile.TemporaryDirectory() as empty:
         r = subprocess.run(
             [claude, "-p", "--safe-mode", "--strict-mcp-config", "--tools", "", "--no-session-persistence",
@@ -245,6 +259,7 @@ def main():
         seen |= set(silent)
         save(seen_file, sorted(seen))
     pending = [x for x in pending if x[2]]
+    key = key_of(args.owner) if pending else None
     while pending:
         batch, size = [], 0
         while pending and (not batch or size + len(pending[0][2]) <= MAX_CHARS):
@@ -257,9 +272,9 @@ def main():
         follows = tail and timedelta(0) <= first - datetime.fromisoformat(tail["end"]) + timedelta(minutes=1) < timedelta(minutes=30)
         with_ids(board)
         change, answer = ask(
-            f"The user is \"{args.owner}\" (this is also their speaker label). It is {datetime.now():%Y-%m-%d %H:%M}.\n\n"
+            f"The user is \"{args.owner}\" (also their speaker label, once their voice is known; before that, find them among the voices). It is {datetime.now():%Y-%m-%d %H:%M}.\n\n"
             f"<dashboard updated=\"{board['updated']}\">\n{digest(board)}\n</dashboard>\n\n"
-            f"<already_processed>\n{tail['text'] if follows else ''}\n</already_processed>\n\n<new_transcript>\n{text}\n</new_transcript>")
+            f"<already_processed>\n{tail['text'] if follows else ''}\n</already_processed>\n\n<new_transcript>\n{text}\n</new_transcript>", key)
         if board_file.exists():
             shutil.copy2(board_file, home / "history" / f"{datetime.now():%Y-%m-%d_%H-%M-%S}.json")
             for old in sorted((home / "history").glob("*.json"))[:-KEEP]:

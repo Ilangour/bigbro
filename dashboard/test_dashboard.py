@@ -1,4 +1,8 @@
-from dashboard import SCHEMA, apply, with_ids
+import tempfile
+from pathlib import Path
+
+import dashboard
+from dashboard import SCHEMA, apply, key_of, with_ids
 
 EMPTY = {k: [] for k in SCHEMA["properties"]} | {"private": 0}
 TODAY = "2026-12-24"
@@ -52,4 +56,17 @@ assert "Mia" in p["people"]
 new = {"id": "van", "name": "Van", "state": "Broken.", "health": "off", "blocker": "Engine"}
 assert apply(b, EMPTY | {"projects": [new, new | {"id": "Bad Id"}], "discussions": [talk(project="van")]}, "", TODAY) == ["project 'Bad Id'"]
 assert [q["id"] for q in b["projects"]] == ["van", "stock"] and b["projects"][0]["color"] != p["color"]
+
+# Whose Claude: the owner of the machine uses their account, a guest needs a key
+dashboard.SECRETS = Path(tempfile.mkdtemp())
+(dashboard.SECRETS / "users").mkdir()
+(dashboard.SECRETS / "users/mia.txt").touch()
+assert key_of("me") is None
+try:
+    key_of("mia")
+    raise AssertionError("a guest must not use the owner's account")
+except SystemExit:
+    pass
+(dashboard.SECRETS / "anthropic-mia").write_text("k\n")
+assert key_of("mia") == "k"
 print("OK")

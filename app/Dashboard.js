@@ -30,10 +30,9 @@ export function useDashboard(pairing) {
         headers: { Authorization: basicAuth(pairing.user, pairing.password), 'Cache-Control': 'no-cache' },
         signal: abort.signal,
       });
-      if (r.status === 404) throw new Error("Le PC n'a pas encore préparé le tableau de bord.");
       if (r.status === 401) throw new Error('Identifiant refusé : rescanne le QR du PC.');
-      if (!r.ok) throw new Error(`Le PC a répondu ${r.status}.`);
-      const text = await r.text();
+      if (!r.ok && r.status !== 404) throw new Error(`Le PC a répondu ${r.status}.`);
+      const text = r.ok ? await r.text() : '{"updated":"","projects":[]}'; // 404: nothing recorded yet
       const d = JSON.parse(text);
       CACHE.writeSync(text);
       setData(d);
@@ -127,7 +126,10 @@ const Heading = ({ children, count }) => (
   <Text style={s.heading} accessibilityRole="header">{children}{count != null && <Text style={s.count}>  {count}</Text>}</Text>
 );
 
+const NOTHING = 'Rien encore. Enregistre ta journée : cette page se remplit toute seule, au fil des discussions.';
+
 function Projects({ data, done, query, open }) {
+  if (!data.projects.length) return <Text style={s.empty}>{NOTHING}</Text>;
   const shown = data.projects.filter((p) => matches(p, query));
   if (!shown.length) return <Text style={s.empty}>Aucun projet ne correspond à « {query} ».</Text>;
   return shown.map((p) => {
@@ -204,6 +206,7 @@ function Project({ p, done, toggle, open }) {
 }
 
 function Todo({ data, done, toggle, open }) {
+  if (!data.projects.length) return <Text style={s.empty}>{NOTHING}</Text>;
   const groups = data.projects.map((p) => [p, p.mine.filter((t) => !done[taskKey(p, t)])]).filter(([, l]) => l.length);
   if (!groups.length) return <Text style={s.empty}>Tout est fait.</Text>;
   return groups.map(([p, tasks]) => (
@@ -243,7 +246,7 @@ function Days({ data, api, pairing, query, setQuery, open }) {
   );
 }
 
-const People = ({ data, open }) => peopleOf(data.projects).map((x) => (
+const People = ({ data, open }) => !data.projects.length ? <Text style={s.empty}>{NOTHING}</Text> : peopleOf(data.projects).map((x) => (
   <Pressable key={x.name} onPress={() => open({ person: x.name })} style={({ pressed }) => [s.person, pressed && s.pressed]} accessibilityRole="button">
     <Avatar name={x.name} size={40} />
     <View style={s.flex}><Text style={s.strong}>{x.name}</Text><Text style={s.meta} numberOfLines={1}>{x.projects.map((p) => p.name).join(', ')}</Text></View>
@@ -302,7 +305,7 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
       ) : (
         <Text style={[s.title, s.gapBelow]} accessibilityRole="header">{TITLES[tab]}</Text>
       )}
-      {error && data && tab !== 'activity' && <Text style={s.stale}>{error} Dernière version du {shortDate(data.updated.slice(0, 10))}.</Text>}
+      {error && data && tab !== 'activity' && <Text style={s.stale}>{error} {data.updated ? `Dernière version du ${shortDate(data.updated.slice(0, 10))}.` : ''}</Text>}
 
       {!page && tab === 'activity' && paired ? (
         <Days data={data} api={api} pairing={pairing} query={words} setQuery={setWords} open={open} />
@@ -320,7 +323,7 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
               <TextInput value={query} onChangeText={setQuery} placeholder="Chercher un projet, une personne, un mot"
                 placeholderTextColor={C.dim} style={s.search} clearButtonMode="while-editing" autoCorrect={false} accessibilityLabel="Chercher" />
               <Projects data={data} done={done} query={query} open={open} />
-              <Text style={s.updated}>À jour des discussions du {shortDate(data.updated.slice(0, 10))}, {data.updated.slice(11, 16)}</Text>
+              {!!data.updated && <Text style={s.updated}>À jour des discussions du {shortDate(data.updated.slice(0, 10))}, {data.updated.slice(11, 16)}</Text>}
             </>
           )}
           {tab === 'todo' && <Todo data={data} done={done} toggle={toggle} open={open} />}
