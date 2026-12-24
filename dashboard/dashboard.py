@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keeps the app's dashboard up to date as transcripts arrive.
 
-Run every few minutes (see infra/systemd). When new transcripts are there, asks Claude Code what they
+Run every few minutes (see infra/dashboard). When new transcripts are there, asks Claude Code what they
 change (prompt.md) and applies the answer to the dashboard. Claude gets no tools and only returns changes,
 checked here before they are applied. If it fails (no network, usage limit), the transcripts stay pending
 and are taken at the next run.

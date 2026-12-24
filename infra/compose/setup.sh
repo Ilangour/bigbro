@@ -12,7 +12,11 @@ for c in docker openssl curl; do command -v "$c" >/dev/null || todo "install $c"
 docker info >/dev/null 2>&1 || todo "start Docker (Docker Desktop on Windows and Mac), and check that this user may use it"
 docker compose version >/dev/null 2>&1 || todo "install Docker Compose v2"
 mem=$(docker info --format '{{.MemTotal}}')
-[ "$mem" -ge 11000000000 ] || todo "give Docker 12 GB of memory (it has $((mem / 1000000000)) GB). Docker Desktop: Settings > Resources, or .wslconfig on Windows"
+# Measured peaks: 4 GB for the transcriber, 2 GB for everything else.
+[ "$mem" -ge 7500000000 ] || todo "give Docker 8 GB of memory (it has $((mem / 1000000000)) GB). Docker Desktop: Settings > Resources, or .wslconfig on Windows"
+cores=$(docker info --format '{{.NCPU}}')  # Docker refuses a limit above what the machine has
+export TRANSCRIBER_CPUS=$((cores < 6 ? cores : 6)) RAG_CPUS=$((cores < 4 ? cores : 4))
+export TRANSCRIBER_THREADS=${TRANSCRIBER_THREADS:-$TRANSCRIBER_CPUS} RAG_THREADS=${RAG_THREADS:-$RAG_CPUS}
 free=$(df -Pk . | awk 'NR==2 {print $4}')
 [ "$free" -ge 25000000 ] || docker image inspect compose-transcriber >/dev/null 2>&1 || todo "free some disk space: 25 GB needed"
 [ -n "$TS" ] || todo "install Tailscale: https://tailscale.com/download"

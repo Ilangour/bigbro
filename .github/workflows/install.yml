@@ -1,0 +1,46 @@
+# Full install on a fresh machine, started by hand (gh workflow run install): it downloads about 10 GB.
+name: install
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  arm:  # same processor family as Apple Silicon; GitHub's Macs cannot run Docker
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Stand-in for Tailscale (no account here)
+        run: |
+          mkdir -p "$HOME/bin"
+          printf '%s\n' '#!/bin/sh' '[ "$1" = status ] && printf "%s\\n" "{" "  \"BackendState\": \"Running\"," "  \"DNSName\": \"test.example.ts.net.\"" "}"' 'exit 0' > "$HOME/bin/tailscale"
+          chmod +x "$HOME/bin/tailscale"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - name: Setup
+        run: infra/compose/setup.sh
+      - name: Setup again (must change nothing)
+        run: infra/compose/setup.sh
+      - name: From an upload to a transcript with its speaker
+        run: |
+          sudo apt-get install -qq -y espeak-ng > /dev/null
+          espeak-ng -v fr -w /tmp/a.wav "Bonjour, ceci est un essai de transcription. Demain, il faudra appeler le fournisseur."
+          login() { sed -n 's/^user: //p' infra/compose/secrets/webdav-password.txt; printf :; sed -n 's/^password: //p' infra/compose/secrets/webdav-password.txt; }
+          printf 'user = "%s"\n' "$(login | tr -d '\r\n')" | curl -sf -K - -T /tmp/a.wav "http://127.0.0.1:8090/2026-01-05_09-00-00%201.wav"
+          for i in $(seq 60); do ls data/transcripts/*/*.json 2>/dev/null && break; sleep 5; done
+          cat data/transcripts/*/*.txt
+          docker compose -f infra/compose/compose.yml logs transcriber | grep "s of audio"
+          grep -qi "transcription" data/transcripts/*/*.txt
+          grep -q '"diarization_model": "pyannote' data/transcripts/*/*.json
+  mac:  # what runs outside Docker, with the Bash and Python that come with macOS
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: for f in infra/compose/*.sh infra/dashboard/*.sh; do /bin/bash -n "$f"; done
+      - run: cd dashboard && /usr/bin/python3 test_dashboard.py
+      - name: Dashboard agent
+        run: |
+          mkdir -p data/transcripts/me data/inbox
+          /bin/bash infra/dashboard/install-dashboard.sh me
+          sleep 8
+          plutil -lint ~/Library/LaunchAgents/com.ilangour.bigbro.dashboard.me.plist
+          launchctl print "gui/$(id -u)/com.ilangour.bigbro.dashboard.me" | grep "last exit code = 0"

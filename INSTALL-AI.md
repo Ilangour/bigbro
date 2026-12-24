@@ -17,10 +17,13 @@ free. Below that, tell the person before going on. If it is a work computer, ask
 
 ## 2. Install what is missing
 - **Linux**: Docker Engine with the Compose plugin and Tailscale, from their official repositories.
-- **Mac**: Docker Desktop and Tailscale, from their official sites. *Not tested yet.*
+- **Mac**: Docker Desktop (choose Apple Silicon or Intel: `uname -m`) and the Tailscale app, from their official
+  sites. `git` offers to install Apple's command line tools the first time: accept, the dashboard needs them too.
+  Clone in the home folder, not in Documents or Desktop, which macOS protects. *The whole has not been tested on
+  a real Mac yet: report what differs.*
 - **Windows**: WSL 2 (`wsl --install`, restart needed), Docker Desktop with WSL integration on, Tailscale for
   Windows. Run every command below inside WSL. *Not tested yet.*
-- Docker needs 12 GB of memory: Docker Desktop > Settings > Resources, or `.wslconfig` on Windows.
+- Docker needs 8 GB of memory: Docker Desktop > Settings > Resources, or `.wslconfig` on Windows.
 
 Tailscale is a private, encrypted link between the phone and this computer. Have the person open it and sign in
 (Google, Apple or Microsoft account). Note which account they used: **the phone needs the same one**.
@@ -44,11 +47,11 @@ later. Do not display its content. Delete `infra/compose/secrets/pairing.png` at
 ## 5. Live dashboard (optional)
 Explain first: the **text** of the transcripts is sent to Anthropic, never the audio. Without it, everything
 stays on this computer. If they agree and Claude Code is signed in here with their own account:
-- Linux, or WSL with systemd: `infra/systemd/install-dashboard.sh me`
+- Mac, Linux, or WSL with systemd: `infra/dashboard/install-dashboard.sh me`
 - elsewhere: run `python3 dashboard/dashboard.py me` every 2 minutes with the system's own scheduler.
 
 ## 6. Before you leave
-- The computer must be on to transcribe. When it is off, recordings wait on the phone. Offer to turn off sleep
+- The computer must be on and awake to transcribe (a closed laptop sleeps). When it is off, recordings wait on the phone. Offer to turn off sleep
   while plugged in, and to start Docker and Tailscale at login.
 - Remind them that the people they record must agree to it (README, "Data and privacy").
 - Sum up in five lines: what is installed, where the data is (`data/`), how to stop (`docker compose stop` in

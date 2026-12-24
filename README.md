@@ -49,7 +49,7 @@ run commands) on the computer that will transcribe, and send it:
 
 > Install BigBro on this computer by following https://github.com/Ilangour/bigbro/blob/main/INSTALL-AI.md
 
-**By hand.** Requirements: Docker with Compose (12 GB of memory), and [Tailscale](https://tailscale.com) on
+**By hand.** Requirements: Docker with Compose (8 GB of memory for Docker), and [Tailscale](https://tailscale.com) on
 the machine and the phone, with the same account. No other account is needed.
 
 ```bash
@@ -100,7 +100,7 @@ returns changes, which are checked before they are applied; the last 300 version
 and are taken at the next run.
 
 ```bash
-infra/systemd/install-dashboard.sh yourname   # systemd user timer, no sudo
+infra/dashboard/install-dashboard.sh yourname   # systemd user timer, or launchd on a Mac; no sudo
 journalctl --user -u bigbro-dashboard@yourname -f
 ```
 
@@ -126,16 +126,11 @@ The WebDAV login is in `/opt/bigbro/infra/compose/secrets/webdav-password.txt` o
 
 ## macOS
 
-Not tested on a Mac yet. What should be needed:
-
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/), with its memory limit set to
-  at least 12 GB (the limits in `compose.yml` add up to 11 GB), then the manual install above.
-- The Tailscale app, then the same `tailscale serve` command to expose the WebDAV port.
-- Apple Silicon: the heavy dependencies (torch 2.11.0+cpu, ctranslate2 4.9.2, onnxruntime 1.32.0) have
-  linux/aarch64 wheels, but both `requirements.txt` were compiled for x86_64. If the build fails,
-  recompile them with the command at the top of each `requirements.in`, replacing the platform with
-  `--python-platform aarch64-manylinux_2_28`.
-- Docker on a Mac has no access to the GPU (Metal): everything runs on the CPU, as on Linux.
+Apple Silicon or Intel, 16 GB of memory. [Docker Desktop](https://www.docker.com/products/docker-desktop/) with
+8 GB in Settings > Resources, and the [Tailscale](https://tailscale.com/download/mac) app; then the install above.
+Every dependency has an ARM version. Docker on a Mac has no access to the GPU: everything runs on the CPU, as
+on Linux. The Mac must stay awake to transcribe (System Settings > Energy, or Battery > Options).
+The `install` workflow runs the full setup on an ARM machine; a complete install on a real Mac is still to be tested.
 
 ## Backups and health
 

@@ -33,7 +33,7 @@ services:
     # Caps so the machine stays responsive (the kernel kills the container above 6 GB, it restarts).
     mem_limit: 6g
     memswap_limit: 6g  # = mem_limit: the container cannot spill into swap
-    cpus: "6"
+    cpus: "${TRANSCRIBER_CPUS:-6}"
 
   # Search index (derived from data/transcripts, can be rebuilt). No port published.
   db:
@@ -77,7 +77,7 @@ services:
     restart: unless-stopped
     mem_limit: 4g
     memswap_limit: 4g
-    cpus: "4"
+    cpus: "${RAG_CPUS:-4}"
 
 volumes:
   models:
