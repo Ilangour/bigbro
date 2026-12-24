@@ -34,6 +34,8 @@ rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
 - **app/**: the phone app (Expo, iPhone and Android): records, cuts a part every 15 minutes, sends each
   part as soon as it is finished and keeps retrying until the receiver confirms it (see below). It also
   shows the dashboard (projects, to-dos, activity, people) from `dashboard.json` in the upload folder.
+  Its Days tab gives the full text of each day and a search, asked to the rag service through the same
+  address and login (`/api/`, see `rag/app_api.py`): each user only reads their own transcripts.
 - **dashboard/**: keeps that file up to date as transcripts arrive, with Claude (optional, see below).
 - **infra/compose/**: the `compose.yml` for the four services and the install scripts.
 

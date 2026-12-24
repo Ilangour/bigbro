@@ -384,10 +384,15 @@ def main():
         raise SystemExit("No MCP token (or too short): run infra/compose/gen-password.sh or add-user.sh")
     migrate()
     threading.Thread(target=indexer, daemon=True, name="indexer").start()
+    # For the phone app: a port of its own, never published (compose.yml), reached through Apache only.
+    import app_api
+    phone = uvicorn.Server(uvicorn.Config(app_api.app, host="0.0.0.0", port=8093, log_level="warning"))
+    threading.Thread(target=phone.run, daemon=True, name="phone").start()
     # Stateless + JSON responses: no session to lose when the container restarts.
     app = mcp.streamable_http_app(stateless_http=True, json_response=True, host="0.0.0.0")
     uvicorn.run(BearerAuth(app), host="0.0.0.0", port=8091, log_level="warning")
 
 
 if __name__ == "__main__":
-    main()
+    import rag  # the one copy of this module, shared with app_api
+    rag.main()

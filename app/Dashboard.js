@@ -6,6 +6,7 @@ import {
 } from 'react-native';
 import { File, Paths } from 'expo-file-system';
 import { basicAuth, dayLabel, matches, peopleOf, shortDate, taskKey, timeline } from './logic';
+import { Day, DayHead, Results, SearchBox, useApi } from './Days';
 import { C, HEALTH } from './theme';
 
 const CACHE = new File(Paths.document, 'dashboard.json');
@@ -94,10 +95,10 @@ function Task({ text, meta, checked, onPress }) {
 
 const taskMeta = (t) => (t.due ? `Pour ${t.due}` : `Depuis le ${shortDate(t.since)}`);
 
-function Episode({ e, color, projectName, defaultOpen = false, onPress }) {
-  const [open, setOpen] = useState(defaultOpen);
+function Episode({ e, color, projectName, onRead }) {
+  const [open, setOpen] = useState(false);
   return (
-    <Pressable onPress={onPress ?? (() => setOpen(!open))} style={s.episode} accessibilityRole="button">
+    <Pressable onPress={() => setOpen(!open)} style={s.episode} accessibilityRole="button">
       <Text style={s.time}>{e.start}</Text>
       <View style={[s.rail, { backgroundColor: color }]} />
       <View style={s.flex}>
@@ -114,6 +115,7 @@ function Episode({ e, color, projectName, defaultOpen = false, onPress }) {
                 <Text style={s.body}>{text}</Text>
               </View>
             ))}
+            {onRead && <Pressable onPress={onRead} hitSlop={8} accessibilityRole="button"><Text style={s.link}>Lire le texte complet</Text></Pressable>}
           </View>
         )}
       </View>
@@ -214,10 +216,32 @@ function Todo({ data, done, toggle, open }) {
   ));
 }
 
-const Activity = ({ data }) => timeline(data.projects).map(([day, eps]) => (
-  <View key={day}><Text style={s.day}>{dayLabel(day)}</Text>
-    {eps.map(({ e, p }) => <Episode key={p.id + e.start + e.title} e={e} color={p.color} projectName={p.name} />)}</View>
-));
+// Every day with speech, or with a discussion in the dashboard, latest first.
+function Days({ data, api, pairing, query, setQuery, open }) {
+  const talks = new Map(data ? timeline(data.projects) : []);
+  const spoken = new Map((api.data?.days ?? []).map((d) => [d.day, d]));
+  const days = [...new Set([...talks.keys(), ...spoken.keys()])].sort().reverse();
+  return (
+    <>
+      <SearchBox query={query} setQuery={setQuery} label="Chercher dans tout ce qui a été dit" />
+      {query.trim().length > 1 ? <Results pairing={pairing} query={query} open={open} /> : (
+        <>
+          {api.error && <Text style={s.stale}>{api.error}</Text>}
+          {!days.length && !api.error && <Text style={s.empty}>{api.loading ? 'Chargement…' : 'Rien encore. Enregistre une minute : le texte arrive ici quelques minutes après.'}</Text>}
+          {days.map((day) => (
+            <View key={day}>
+              <DayHead day={day} info={spoken.get(day)} open={open} />
+              {(talks.get(day) ?? []).map(({ e, p }) => (
+                <Episode key={p.id + e.start + e.title} e={e} color={p.color} projectName={p.name}
+                  onRead={spoken.has(day) ? () => open({ day, from: `${e.start}:59` }) : undefined} />
+              ))}
+            </View>
+          ))}
+        </>
+      )}
+    </>
+  );
+}
 
 const People = ({ data, open }) => peopleOf(data.projects).map((x) => (
   <Pressable key={x.name} onPress={() => open({ person: x.name })} style={({ pressed }) => [s.person, pressed && s.pressed]} accessibilityRole="button">
@@ -245,12 +269,15 @@ function Person({ data, name, open }) {
   );
 }
 
-const TITLES = { projects: 'Projets', todo: 'À faire', activity: 'Activité', people: 'Personnes' };
+const TITLES = { projects: 'Projets', todo: 'À faire', activity: 'Journées', people: 'Personnes' };
 
 // `trail`: pages opened from the tab (a project, a person), last one on screen.
-export default function Dashboard({ tab, trail, setTrail, store, paired, onPair }) {
+export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair }) {
   const { data, done, toggle, error, loading, load } = store;
+  const paired = !!pairing;
   const [query, setQuery] = useState('');
+  const [words, setWords] = useState('');
+  const api = useApi(pairing, 'days');
   const scroll = useRef(null);
   const page = trail.at(-1);
   const project = useMemo(() => data?.projects.find((p) => p.id === page?.project), [data, page]);
@@ -266,17 +293,20 @@ export default function Dashboard({ tab, trail, setTrail, store, paired, onPair 
     return () => sub.remove();
   }, [trail, setTrail]);
 
+  if (page?.day) return <Day key={page.day + (page.from ?? '')} pairing={pairing} date={page.day} from={page.from} onBack={() => setTrail(trail.slice(0, -1))} />;
   return (
     <ScrollView ref={scroll} style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled"
-      refreshControl={<RefreshControl refreshing={loading && !!data} onRefresh={load} tintColor={C.dim} colors={[C.accent]} progressBackgroundColor={C.raised} />}>
+      refreshControl={<RefreshControl refreshing={(loading && !!data) || (api.loading && !!api.data)} onRefresh={() => { load(); api.load(); }} tintColor={C.dim} colors={[C.accent]} progressBackgroundColor={C.raised} />}>
       {page ? (
         <Pressable onPress={() => setTrail(trail.slice(0, -1))} style={s.back} hitSlop={12} accessibilityRole="button"><Text style={s.link}>‹ Retour</Text></Pressable>
       ) : (
         <Text style={[s.title, s.gapBelow]} accessibilityRole="header">{TITLES[tab]}</Text>
       )}
-      {error && data && <Text style={s.stale}>{error} Dernière version du {shortDate(data.updated.slice(0, 10))}.</Text>}
+      {error && data && tab !== 'activity' && <Text style={s.stale}>{error} Dernière version du {shortDate(data.updated.slice(0, 10))}.</Text>}
 
-      {!data ? (
+      {!page && tab === 'activity' && paired ? (
+        <Days data={data} api={api} pairing={pairing} query={words} setQuery={setWords} open={open} />
+      ) : !data ? (
         <View style={s.welcome}>
           <Text style={s.lead}>{!paired ? 'Relie BigBro à ton PC pour voir tes projets, tes tâches et tes discussions.' : loading ? 'Chargement…' : error}</Text>
           {!loading && <Pressable onPress={paired ? load : onPair} style={s.primary} accessibilityRole="button"><Text style={s.primaryText}>{paired ? 'Réessayer' : 'Relier un PC'}</Text></Pressable>}
@@ -294,7 +324,6 @@ export default function Dashboard({ tab, trail, setTrail, store, paired, onPair 
             </>
           )}
           {tab === 'todo' && <Todo data={data} done={done} toggle={toggle} open={open} />}
-          {tab === 'activity' && <Activity data={data} />}
           {tab === 'people' && <People data={data} open={open} />}
         </>
       )}

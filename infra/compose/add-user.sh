@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 name=${1:-}
 [[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || { echo "Usage: $0 <name> (a-z, 0-9, - and _, 32 max)"; exit 2; }
-[ "$name" != bigbro ] || { echo "bigbro is the single-user login of earlier installs"; exit 2; }
+[ "$name" != bigbro ] && [ "$name" != api ] || { echo "$name is a reserved name"; exit 2; }
 DATA=${DATA_DIR:-../../data}
 mkdir -p secrets/users secrets/mcp-tokens "$DATA/inbox/$name"
 chmod 700 secrets secrets/users secrets/mcp-tokens

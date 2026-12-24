@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState } from './logic.js';
+import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt } from './logic.js';
 
 test('names match what the transcriber parses', () => {
   const prefix = recordingPrefix(new Date(2026, 11, 2, 9, 5, 7));
@@ -74,4 +74,15 @@ test('the PC check tells a wrong login from an unreachable PC', () => {
   assert.match(pcState(401).text, /QR/);
   assert.match(pcState(null).text, /Tailscale/);
   assert.ok(pcState(503).error);
+});
+
+test('days: length of speech and names of the voices', () => {
+  assert.deepEqual([20, 720, 4800, 3600].map(spoken), ['1 min', '12 min', '1 h 20', '1 h 00']);
+  assert.deepEqual(['ilan', 'SPEAKER_00', null, 'unknown', 'marie'].map((w) => speakerName(w, 'ilan')), ['Toi', 'Voix 1', 'Voix inconnue', 'Voix inconnue', 'Marie']);
+});
+
+test('search: the excerpt starts where the word is', () => {
+  const p = '2026-12-15 15:02\nilan : Bonjour.\nSPEAKER_01 : Le quai Élevé.\nilan : Oui.';
+  assert.equal(excerpt(p, 'eleve', 'ilan'), 'Voix 2 : Le quai Élevé.\nToi : Oui.');
+  assert.equal(excerpt(p, 'autre', 'ilan').split('\n')[0], 'Toi : Bonjour.');
 });

@@ -87,6 +87,20 @@ export function dayLabel(iso, now = new Date()) {
   return `${DAYS[new Date(y, m - 1, d).getDay()]} ${shortDate(iso)}`;
 }
 
+// Length of speech: "1 h 20", "12 min".
+export function spoken(seconds) {
+  const m = Math.max(1, Math.round(seconds / 60));
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`;
+}
+
+// pyannote numbers unknown voices again in each part: "SPEAKER_00" -> "Voix 1".
+export function speakerName(who, me) {
+  if (!who || who === 'unknown') return 'Voix inconnue';
+  if (who === me) return 'Toi';
+  const n = /^SPEAKER_(\d+)$/.exec(who);
+  return n ? `Voix ${Number(n[1]) + 1}` : who[0].toUpperCase() + who.slice(1);
+}
+
 export const taskKey = (project, task) => `${project.id}|${task.what}`;
 
 // Case and accents ignored; every word must be found somewhere in the project.
@@ -95,6 +109,18 @@ export function matches(project, query) {
   const words = plain(query).split(/\s+/).filter(Boolean);
   const text = words.length ? plain(JSON.stringify(project)) : '';
   return words.every((w) => text.includes(w));
+}
+
+// A passage of the search (a date line, then "speaker : text" lines), from the first line that holds a
+// word of the query; from its start when it was found by meaning only.
+export function excerpt(text, query, me) {
+  const lines = text.split('\n').filter((l) => !/^\d{4}-\d\d-\d\d/.test(l));
+  const words = plain(query).split(/\s+/).filter((w) => w.length > 2);
+  const at = lines.findIndex((l) => words.some((w) => plain(l).includes(w)));
+  return lines.slice(Math.max(0, at)).map((l) => {
+    const m = /^(\S+) : (.*)$/.exec(l);
+    return m ? `${speakerName(m[1], me)} : ${m[2]}` : l;
+  }).join('\n');
 }
 
 // Discussions of these projects, latest first: [[day, [{ e, p }]]].

@@ -59,3 +59,10 @@ assert who_holds(b"Bearer " + b"a" * 32, known) == "ilan"
 assert who_holds(b"Bearer " + b"c" * 32, known) is None
 assert who_holds(b"", known) is None and who_holds(b"Bearer ", {}) is None
 print("ok tokens")
+
+# Phone app: turns of one speaker, cut after a minute; who the login stands for
+from app_api import owner_of, turns
+rows = [("09:00:00", "ilan", "a "), ("09:00:20", "ilan", "b"), ("09:00:30", None, "c"), ("09:00:40", "ilan", "d"), ("09:03:00", "ilan", "e")]
+assert turns(rows) == [["09:00:00", "ilan", "a b"], ["09:00:30", None, "c"], ["09:00:40", "ilan", "d"], ["09:03:00", "ilan", "e"]]
+assert owner_of("bob") == "bob" and owner_of("bigbro") != "bigbro"
+print("ok app")
