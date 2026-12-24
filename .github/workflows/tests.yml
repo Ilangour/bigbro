@@ -20,6 +20,9 @@ jobs:
         run: |
           pip install "mcp==2.3.0" "psycopg[binary]==3.3.9"
           python test_rag.py
+      - name: Dashboard (applying Claude's changes)
+        working-directory: dashboard
+        run: python test_dashboard.py
       - name: App (part names, pairing, upload decisions)
         working-directory: app
         run: node --test

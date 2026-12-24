@@ -9,6 +9,7 @@ import { basicAuth, dayLabel, matches, peopleOf, shortDate, taskKey, timeline } 
 import { C, HEALTH } from './theme';
 
 const CACHE = new File(Paths.document, 'dashboard.json');
+const LIVE_MS = 60 * 1000; // the PC updates the dashboard as the day goes
 const DONE = new File(Paths.document, 'done.json');
 const readJson = (f, fallback) => { try { return f.exists ? JSON.parse(f.textSync()) : fallback; } catch { return fallback; } };
 
@@ -18,9 +19,9 @@ export function useDashboard(pairing) {
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (quiet) => {
     if (!pairing) return;
-    setLoading(true);
+    if (quiet !== true) setLoading(true); // no spinner when it refreshes by itself
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 15000);
     try {
@@ -47,7 +48,8 @@ export function useDashboard(pairing) {
   useEffect(() => {
     load();
     const sub = AppState.addEventListener('change', (st) => { if (st === 'active') load(); });
-    return () => sub.remove();
+    const live = setInterval(() => { if (AppState.currentState === 'active') load(true); }, LIVE_MS);
+    return () => { sub.remove(); clearInterval(live); };
   }, [load]);
 
   const toggle = (key) => {

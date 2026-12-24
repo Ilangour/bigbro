@@ -1,7 +1,8 @@
 # BigBro
 
 Record your working days with a cellphone, transcribe them **locally**, then query them from Claude Code.
-No cloud service between the phone and the machine: audio, transcripts and index stay at home.
+No cloud service between the phone and the machine: audio, transcripts and index stay at home
+(only what you ask Claude about is sent to it, as text).
 
 ![Projects list](docs/dashboard-list.png)
 
@@ -33,7 +34,7 @@ rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
 - **app/**: the phone app (Expo, iPhone and Android): records, cuts a part every 15 minutes, sends each
   part as soon as it is finished and keeps retrying until the receiver confirms it (see below). It also
   shows the dashboard (projects, to-dos, activity, people) from `dashboard.json` in the upload folder.
-  Nothing in this repo writes that file yet: Claude Code writes it on request, from the transcripts.
+- **dashboard/**: keeps that file up to date as transcripts arrive, with Claude (optional, see below).
 - **infra/compose/**: the `compose.yml` for the four services and the install scripts.
 
 Recordings are assumed to be in French, in the Europe/Paris time zone: Whisper language (`language="fr"`
@@ -88,6 +89,23 @@ everything transcribed before users existed, belong to `DEFAULT_OWNER` (default 
 `infra/compose/.env` (`DEFAULT_OWNER=yourname`) before upgrading an existing install. On start, the
 transcriber moves the earlier files into that user's folders and the search index renames them, without
 transcribing or indexing anything again.
+
+## Live dashboard
+
+`dashboard/dashboard.py` looks for new transcripts every 2 minutes, asks Claude what they change in the
+projects, to-dos, decisions and discussions, and applies the answer. Claude has no tools there and only
+returns changes, which are checked before they are applied; the last 300 versions are kept in
+`data/dashboard/<user>/history/`. When the machine is off or Claude cannot be reached, transcripts wait
+and are taken at the next run.
+
+```bash
+infra/systemd/install-dashboard.sh yourname   # systemd user timer, no sudo
+journalctl --user -u bigbro-dashboard@yourname -f
+```
+
+It uses the [Claude Code](https://code.claude.com) installed and signed in on the machine: **the text of the
+transcripts is sent to Anthropic** with that account (never the audio). Without it, everything else stays
+local. The model is set with `DASHBOARD_MODEL` (default `opus`); the instructions are in `dashboard/prompt.md`.
 
 ## Install with Ansible
 
@@ -148,6 +166,7 @@ Run by GitHub Actions on every push (`.github/workflows/tests.yml`). Locally:
 ```bash
 docker run --rm -v "$PWD/transcriber":/t -w /t --entrypoint python compose-transcriber test_assign.py
 docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.py
+(cd dashboard && python3 test_dashboard.py)
 (cd app && node --test)
 ```
 

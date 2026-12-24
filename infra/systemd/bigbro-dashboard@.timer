@@ -1,0 +1,11 @@
+# Every 2 minutes; costs nothing when there is no new transcript. A run never overlaps the previous one.
+[Unit]
+Description=BigBro dashboard of %i, as transcripts arrive
+
+[Timer]
+OnActiveSec=10s
+OnUnitInactiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

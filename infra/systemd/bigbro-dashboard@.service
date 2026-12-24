@@ -1,0 +1,10 @@
+# Updates the dashboard of user %i when new transcripts are there. See the README, "Live dashboard".
+[Unit]
+Description=BigBro dashboard of %i
+
+[Service]
+Type=oneshot
+# Path of the checkout: replaced by install-dashboard.sh.
+ExecStart=/usr/bin/python3 @REPO@/dashboard/dashboard.py %i
+TimeoutStartSec=2h
+Nice=10
