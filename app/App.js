@@ -8,8 +8,10 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import {
-  PART_S, basicAuth, msUntilPartEnd, parsePairing, partName, recordingPrefix, sendAll, uploadUrl,
+  basicAuth, msUntilPartEnd, parsePairing, partName, recordingPrefix, sendAll, uploadUrl,
 } from './logic';
+import Dashboard, { useDashboard } from './Dashboard';
+import { BOTTOM, C, TOP } from './theme';
 
 // Speech for Whisper: mono, 16 kHz (what the transcriber decodes to anyway), AAC in .m4a.
 const OPTIONS = {
@@ -41,6 +43,9 @@ export default function App() {
   const [errors, setErrors] = useState({});
   const [notice, setNotice] = useState(null);
   const [now, setNow] = useState(Date.now());
+  const [tab, setTab] = useState('projects');
+  const [trail, setTrail] = useState([]); // pages opened inside the tab
+  const store = useDashboard(pairing);
 
   // Refs: read by callbacks, which would otherwise see the state of when they were created.
   const rec = useRef(null);
@@ -206,45 +211,72 @@ export default function App() {
 
   if (scanning) return <Scanner onPaired={onPaired} onCancel={() => setScanning(false)} />;
 
+  const elapsed = recording && mmss(now - recording.startMs);
+  const go = (t) => { setTab(t); setTrail([]); };
   return (
     <View style={s.screen}>
-      <StatusBar style="dark" />
-      <Text style={s.title}>BigBro</Text>
+      <StatusBar style="light" />
+      {tab === 'record' ? (
+        <ScrollView style={s.flex} contentContainerStyle={s.content}>
+          <Text style={s.title} accessibilityRole="header">Enregistrer</Text>
+          <View style={s.recorder}>
+            <Text style={[s.clock, !recording && s.clockOff]}>{elapsed ?? '0:00'}</Text>
+            <Pressable onPress={onRecordPress} style={({ pressed }) => [s.ring, pressed && s.pressed]}
+              accessibilityRole="button" accessibilityLabel={recording ? "Arrêter l'enregistrement" : 'Enregistrer'}>
+              <View style={recording ? s.stop : s.start} />
+            </Pressable>
+            <Text style={s.hint}>{recording
+              ? `Partie ${recording.part} en cours. Tu peux verrouiller l'écran.`
+              : "Envoyé à ton PC toutes les 15 minutes, même écran verrouillé."}</Text>
+          </View>
+          {notice && <Text style={s.notice}>{notice}</Text>}
 
-      {!pairing && (
-        <View style={s.card}>
-          <Text style={s.text}>Pour envoyer les enregistrements à ton PC, scanne le QR code affiché par :</Text>
-          <Text style={s.code}>node app/pair.mjs</Text>
-        </View>
+          <Text style={s.section}>Envois</Text>
+          {waiting.length === 0 && <Text style={s.muted}>{sent.length ? 'Tout est arrivé sur ton PC.' : 'Rien en attente.'}</Text>}
+          {waiting.map((n) => (
+            <View key={n} style={s.row}>
+              <View style={s.flex}><Text style={s.rowText}>{partLabel(n)}</Text>{errors[n] && <Text style={s.notice}>{errors[n]}</Text>}</View>
+              <Text style={s.muted}>{sending ? 'Envoi…' : 'En attente'}</Text>
+            </View>
+          ))}
+          {sent.map((n) => (
+            <View key={n} style={s.row}><Text style={[s.rowText, s.flex]}>{partLabel(n)}</Text><Text style={s.ok}>Reçu</Text></View>
+          ))}
+
+          <Text style={s.section}>Ton PC</Text>
+          <Text style={s.muted}>{pairing ? 'Relié.' : 'Pas encore relié. Lance « node app/pair.mjs » sur le PC pour afficher le QR.'}</Text>
+          <Pressable onPress={() => setScanning(true)} style={s.link} accessibilityRole="button">
+            <Text style={s.linkText}>{pairing ? 'Rescanner le QR du PC' : 'Scanner le QR du PC'}</Text>
+          </Pressable>
+        </ScrollView>
+      ) : (
+        <Dashboard tab={tab} trail={trail} setTrail={setTrail} store={store} paired={!!pairing} onPair={() => setScanning(true)} />
       )}
-
-      <Pressable onPress={onRecordPress} style={[s.button, recording && s.buttonOn]}
-        accessibilityRole="button" accessibilityLabel={recording ? "Arrêter l'enregistrement" : 'Enregistrer'}>
-        <Text style={s.buttonText}>{recording ? 'Arrêter' : 'Enregistrer'}</Text>
-      </Pressable>
-      {recording && (
-        <Text style={s.live}>● Enregistre · partie {recording.part} · {mmss(now - recording.startMs - (recording.part - 1) * PART_S * 1000)}</Text>
-      )}
-      {!recording && <Text style={s.hint}>Une partie toutes les 15 min, envoyée dès qu'elle est finie.</Text>}
-      {notice && <Text style={s.notice}>{notice}</Text>}
-
-      <ScrollView style={s.list}>
-        <Text style={s.section}>À envoyer {sending ? '· envoi en cours…' : ''}</Text>
-        {waiting.length === 0 && <Text style={s.muted}>Rien en attente.</Text>}
-        {waiting.map((n) => (
-          <Text key={n} style={s.row}>{n}{errors[n] ? `\n   ${errors[n]}` : ''}</Text>
-        ))}
-        <Text style={s.section}>Reçu par le PC</Text>
-        {sent.length === 0 && <Text style={s.muted}>Rien depuis l'ouverture de l'appli.</Text>}
-        {sent.map((n) => <Text key={n} style={s.row}>✓ {n}</Text>)}
-      </ScrollView>
-
-      <Pressable onPress={() => setScanning(true)} style={s.link} accessibilityRole="button">
-        <Text style={s.linkText}>{pairing ? 'Rescanner le QR du PC' : 'Scanner le QR du PC'}</Text>
-      </Pressable>
+      <View style={s.tabs}>
+        <Tab label="Projets" on={tab === 'projects'} onPress={() => go('projects')} />
+        <Tab label="À faire" on={tab === 'todo'} onPress={() => go('todo')} />
+        {/* Opens the recorder, never stops it: a stray tap must not end the day's recording. */}
+        <Pressable onPress={() => go('record')} style={s.tab} accessibilityRole="tab"
+          accessibilityLabel={recording ? 'Enregistrement en cours' : 'Enregistrer'} accessibilityState={{ selected: tab === 'record' }}>
+          <View style={[s.mic, recording && s.micOn]}>
+            {recording ? <Text style={s.micTime}>{elapsed}</Text> : <View style={s.micDot} />}
+          </View>
+        </Pressable>
+        <Tab label="Activité" on={tab === 'activity'} onPress={() => go('activity')} />
+        <Tab label="Personnes" on={tab === 'people'} onPress={() => go('people')} />
+      </View>
     </View>
   );
 }
+
+// "2026-12-24_10-49-00 1.m4a" -> "10:49, partie 1"
+const partLabel = (n) => `${n.slice(11, 16).replace('-', ':')}, partie ${n.slice(20).replace('.m4a', '')}`;
+
+const Tab = ({ label, on, onPress }) => (
+  <Pressable onPress={onPress} style={s.tab} accessibilityRole="tab" accessibilityState={{ selected: on }}>
+    <Text style={[s.tabText, on && s.tabOn]} numberOfLines={1}>{label}</Text>
+  </Pressable>
+);
 
 function Scanner({ onPaired, onCancel }) {
   const [permission, requestPermission] = useCameraPermissions();
@@ -254,7 +286,7 @@ function Scanner({ onPaired, onCancel }) {
   if (!permission) return <View style={s.screen} />;
   if (!permission.granted) {
     return (
-      <View style={s.screen}>
+      <View style={s.ask}>
         <Text style={s.text}>BigBro a besoin de la caméra pour lire le QR code du PC.</Text>
         <Pressable onPress={requestPermission} style={s.button}><Text style={s.buttonText}>Autoriser</Text></Pressable>
         <Pressable onPress={onCancel} style={s.link}><Text style={s.linkText}>Annuler</Text></Pressable>
@@ -283,24 +315,39 @@ function Scanner({ onPaired, onCancel }) {
 }
 
 const s = StyleSheet.create({
-  screen: { flex: 1, paddingTop: 64, paddingHorizontal: 20, paddingBottom: 24, backgroundColor: '#fff' },
-  title: { fontSize: 28, fontWeight: '700', marginBottom: 16 },
-  card: { padding: 14, borderRadius: 10, backgroundColor: '#f2f4f7', marginBottom: 16 },
-  text: { fontSize: 16, lineHeight: 22, marginBottom: 12 },
-  code: { fontFamily: 'Courier', fontSize: 15 },
-  button: { backgroundColor: '#1f6feb', paddingVertical: 22, borderRadius: 14, alignItems: 'center' },
-  buttonOn: { backgroundColor: '#c62828' },
-  buttonText: { color: '#fff', fontSize: 22, fontWeight: '700' },
-  live: { color: '#c62828', fontSize: 16, marginTop: 10, textAlign: 'center' },
-  hint: { color: '#555', marginTop: 10, textAlign: 'center' },
-  notice: { color: '#b45309', marginTop: 8 },
-  list: { flex: 1, marginTop: 20 },
-  section: { fontSize: 15, fontWeight: '700', marginTop: 12, marginBottom: 6 },
-  row: { fontSize: 14, paddingVertical: 4 },
-  muted: { color: '#777' },
-  link: { paddingVertical: 14, alignItems: 'center' },
-  linkText: { color: '#1f6feb', fontSize: 16 },
+  flex: { flex: 1 },
+  screen: { flex: 1, paddingTop: TOP, backgroundColor: C.bg },
+  ask: { flex: 1, backgroundColor: C.bg, justifyContent: 'center', padding: 24, gap: 12 },
+  content: { paddingTop: 16, paddingHorizontal: 20, paddingBottom: 40 },
+  title: { color: C.text, fontSize: 30, fontWeight: '700', letterSpacing: -0.6 },
+  recorder: { alignItems: 'center', paddingVertical: 36, gap: 28 },
+  clock: { color: C.text, fontSize: 64, fontWeight: '300', letterSpacing: -2, fontVariant: ['tabular-nums'] },
+  clockOff: { color: C.line3 },
+  ring: { width: 92, height: 92, borderRadius: 46, borderWidth: 4, borderColor: C.text, alignItems: 'center', justifyContent: 'center' },
+  start: { width: 74, height: 74, borderRadius: 37, backgroundColor: '#e5484d' },
+  stop: { width: 34, height: 34, borderRadius: 7, backgroundColor: '#e5484d' },
+  pressed: { opacity: 0.6 },
+  hint: { color: C.dim, fontSize: 15, lineHeight: 21, textAlign: 'center', maxWidth: 280 },
+  notice: { color: C.amber, fontSize: 14, lineHeight: 20 },
+  section: { color: C.text, fontSize: 19, fontWeight: '600', marginTop: 28, marginBottom: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
+  rowText: { color: C.soft, fontSize: 16, fontVariant: ['tabular-nums'] },
+  muted: { color: C.dim, fontSize: 15, lineHeight: 21 },
+  ok: { color: C.green, fontSize: 15 },
+  text: { color: C.text, fontSize: 17, lineHeight: 25 },
+  button: { backgroundColor: C.accent, paddingVertical: 15, borderRadius: 12, alignItems: 'center' },
+  buttonText: { color: '#fff', fontSize: 17, fontWeight: '600' },
+  link: { paddingVertical: 14 },
+  linkText: { color: C.link, fontSize: 16, fontWeight: '500' },
+  tabs: { flexDirection: 'row', paddingTop: 8, paddingBottom: BOTTOM, paddingHorizontal: 6, backgroundColor: '#141517', borderTopWidth: StyleSheet.hairlineWidth, borderColor: C.line2 },
+  tab: { flex: 1, height: 48, alignItems: 'center', justifyContent: 'center' },
+  tabText: { color: C.dim, fontSize: 13, fontWeight: '500' },
+  tabOn: { color: C.text, fontWeight: '700' },
+  mic: { width: 60, height: 44, borderRadius: 22, backgroundColor: C.line2, alignItems: 'center', justifyContent: 'center' },
+  micOn: { backgroundColor: '#c9363b' },
+  micDot: { width: 18, height: 18, borderRadius: 9, backgroundColor: '#e5484d' },
+  micTime: { color: '#fff', fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
   scanner: { flex: 1, backgroundColor: '#000' },
-  scanBar: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: 24, backgroundColor: 'rgba(0,0,0,0.6)' },
+  scanBar: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: 24, paddingBottom: 40, backgroundColor: 'rgba(0,0,0,0.6)' },
   scanText: { color: '#fff', fontSize: 16, textAlign: 'center' },
 });

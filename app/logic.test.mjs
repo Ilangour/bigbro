@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll } from './logic.js';
+import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf } from './logic.js';
 
 test('names match what the transcriber parses', () => {
   const prefix = recordingPrefix(new Date(2026, 11, 2, 9, 5, 7));
@@ -54,4 +54,17 @@ test('sendAll: retries later on network errors, stops on refused login', async (
   const s = await sendAll(['a', 'b', 'c'], async (n) => { calls.push(n); return 401; });
   assert.deepEqual(calls, ['a']);
   assert.equal(s.stopped, true);
+});
+
+test('dashboard: dates, search, timeline and people', () => {
+  const now = new Date(2026, 11, 24, 8);
+  assert.equal(dayLabel('2026-12-24', now), "Aujourd'hui");
+  assert.equal(dayLabel('2026-12-23', now), 'Hier');
+  assert.equal(dayLabel('2026-12-08', now), 'Mardi 8 déc.');
+  const ep = (date, start, people) => ({ date, start, people, title: 'Étude' });
+  const p = { id: 'a', people: ['Zoé'], theirs: [{ from: 'Max', what: 'x' }], episodes: [ep('2026-12-08', '09:00', ['Zoé']), ep('2026-12-09', '08:00', ['Léo']), ep('2026-12-09', '10:00', ['Zoé'])] };
+  assert.ok(matches(p, 'etude zoe') && matches(p, '') && !matches(p, 'etude absent'));
+  assert.deepEqual(timeline([p]).map(([d, l]) => [d, l.map((x) => x.e.start)]), [['2026-12-09', ['10:00', '08:00']], ['2026-12-08', ['09:00']]]);
+  const people = peopleOf([p]);
+  assert.deepEqual(people.map((x) => [x.name, x.episodes.length, x.awaited.length]), [['Zoé', 2, 0], ['Léo', 1, 0], ['Max', 0, 1]]);
 });

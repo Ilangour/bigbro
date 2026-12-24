@@ -6,9 +6,19 @@
   "build": {
     "production": {
       "autoIncrement": true
+    },
+    "apk": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      }
     }
   },
   "submit": {
-    "production": {}
+    "production": {
+      "ios": {
+        "ascAppId": "6851628769"
+      }
+    }
   }
 }

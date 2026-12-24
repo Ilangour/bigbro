@@ -62,3 +62,52 @@ export async function sendAll(names, send) {
   }
   return { sent, failed, stopped: false };
 }
+
+// --- Dashboard ---------------------------------------------------------------------------
+const MONTHS = ['janv.', 'févr.', 'mars', 'avril', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+const DAYS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+
+// "2026-12-08" -> "8 déc."
+export const shortDate = (iso) => { const [, m, d] = iso.split('-').map(Number); return `${d} ${MONTHS[m - 1]}`; };
+
+export function dayLabel(iso, now = new Date()) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const ago = Math.round((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(y, m - 1, d)) / 864e5);
+  if (ago === 0) return "Aujourd'hui";
+  if (ago === 1) return 'Hier';
+  return `${DAYS[new Date(y, m - 1, d).getDay()]} ${shortDate(iso)}`;
+}
+
+export const taskKey = (project, task) => `${project.id}|${task.what}`;
+
+// Case and accents ignored; every word must be found somewhere in the project.
+const plain = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+export function matches(project, query) {
+  const words = plain(query).split(/\s+/).filter(Boolean);
+  const text = words.length ? plain(JSON.stringify(project)) : '';
+  return words.every((w) => text.includes(w));
+}
+
+// Discussions of these projects, latest first: [[day, [{ e, p }]]].
+export function timeline(projects) {
+  const all = projects.flatMap((p) => p.episodes.map((e) => ({ e, p })))
+    .sort((a, b) => (b.e.date + b.e.start).localeCompare(a.e.date + a.e.start));
+  const days = new Map();
+  for (const x of all) days.set(x.e.date, [...(days.get(x.e.date) ?? []), x]);
+  return [...days];
+}
+
+// Everyone named in the projects, most frequent first.
+export function peopleOf(projects) {
+  const people = new Map();
+  const get = (name) => people.get(name) ?? people.set(name, { name, projects: [], episodes: [], awaited: [] }).get(name);
+  for (const p of projects) {
+    const link = (name) => { const x = get(name); if (!x.projects.includes(p)) x.projects.push(p); return x; };
+    p.people.forEach(link);
+    p.theirs.forEach((t) => link(t.from).awaited.push({ t, p }));
+  }
+  for (const [, eps] of timeline(projects)) {
+    for (const x of eps) new Set(x.e.people).forEach((n) => { const q = get(n); q.episodes.push(x); if (!q.projects.includes(x.p)) q.projects.push(x.p); });
+  }
+  return [...people.values()].sort((a, b) => b.episodes.length - a.episodes.length || a.name.localeCompare(b.name));
+}

@@ -7,7 +7,7 @@ No cloud service between the phone and the machine: audio, transcripts and index
 
 ![Project page](docs/dashboard-project.png)
 
-*Project dashboard prototype that Claude Code fills from the transcripts (sample data; the page itself is not in this repo yet).*
+*Desktop prototype of the project dashboard (sample data). The phone app has its own version, see `app/`.*
 
 ```
 Phone (app/ or any recording app with WebDAV upload)
@@ -31,7 +31,9 @@ rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
   `days` (available days, plus recording parts that were never received, arrived empty
   or failed, so you know what to re-send from the phone).
 - **app/**: the phone app (Expo, iPhone and Android): records, cuts a part every 15 minutes, sends each
-  part as soon as it is finished and keeps retrying until the receiver confirms it (see below).
+  part as soon as it is finished and keeps retrying until the receiver confirms it (see below). It also
+  shows the dashboard (projects, to-dos, activity, people) from `dashboard.json` in the upload folder.
+  Nothing in this repo writes that file yet: Claude Code writes it on request, from the transcripts.
 - **infra/compose/**: the `compose.yml` for the four services and the install scripts.
 
 Recordings are assumed to be in French, in the Europe/Paris time zone: Whisper language (`language="fr"`
