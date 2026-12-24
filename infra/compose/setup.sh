@@ -51,5 +51,6 @@ for i in $(seq 180); do
   [ "$i" -lt 180 ] || todo "the models are still downloading: run this script again in a few minutes (docker compose logs transcriber)"
   sleep 10
 done
+docker compose logs transcriber 2>&1 | grep -q "NO DIARIZATION" && echo "WARNING: voices will not be told apart, see: docker compose logs transcriber"
 ./pair.sh
 echo "READY: scan the QR code with the BigBro app."
