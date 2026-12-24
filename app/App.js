@@ -70,6 +70,9 @@ export default function App() {
       const auth = basicAuth(p.user, p.password);
       const r = await sendAll(names, async (name) => (await new File(QUEUE, name).upload(uploadUrl(p.url, name), {
         httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'audio/mp4',
+        // iOS delays 'background' transfers started while the screen is locked (Wi-Fi, charger…). While
+        // recording, the app is awake: send now. After Stop, let the system finish without the app.
+        sessionType: rec.current ? 'foreground' : 'background',
       })).status);
       r.sent.forEach((name) => new File(QUEUE, name).delete());
       setSent((s) => [...r.sent.reverse(), ...s].slice(0, 30));
