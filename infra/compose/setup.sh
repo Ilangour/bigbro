@@ -15,8 +15,13 @@ mem=$(docker info --format '{{.MemTotal}}')
 # Measured peaks: 4 GB for the transcriber, 2 GB for everything else.
 [ "$mem" -ge 7500000000 ] || todo "give Docker 8 GB of memory (it has $((mem / 1000000000)) GB). Docker Desktop: Settings > Resources, or .wslconfig on Windows"
 cores=$(docker info --format '{{.NCPU}}')  # Docker refuses a limit above what the machine has
-export TRANSCRIBER_CPUS=$((cores < 6 ? cores : 6)) RAG_CPUS=$((cores < 4 ? cores : 4))
-export TRANSCRIBER_THREADS=${TRANSCRIBER_THREADS:-$TRANSCRIBER_CPUS} RAG_THREADS=${RAG_THREADS:-$RAG_CPUS}
+# Settings of this machine, read by docker compose from now on; a value already there is kept.
+settings=.env
+touch "$settings"
+keep() { grep -q "^$1=" "$settings" || echo "$1=$2" >> "$settings"; }
+keep TRANSCRIBER_CPUS $((cores < 6 ? cores : 6)); keep TRANSCRIBER_THREADS $((cores < 6 ? cores : 6))
+keep RAG_CPUS $((cores < 4 ? cores : 4)); keep RAG_THREADS $((cores < 4 ? cores : 4))
+keep UID "$(id -u)"; keep GID "$(id -g)"  # the services read and write the files of this user
 free=$(df -Pk . | awk 'NR==2 {print $4}')
 [ "$free" -ge 25000000 ] || docker image inspect compose-transcriber >/dev/null 2>&1 || todo "free some disk space: 25 GB needed"
 [ -n "$TS" ] || todo "install Tailscale: https://tailscale.com/download"
