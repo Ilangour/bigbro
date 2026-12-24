@@ -18,7 +18,7 @@ export const partName = (prefix, part) => `${prefix} ${part}.m4a`;
 // late rotation does not shift the following ones (the transcriber assumes fixed-length parts).
 export const msUntilPartEnd = (startMs, part, nowMs) => Math.max(0, startMs + part * PART_S * 1000 - nowMs);
 
-// Pairing link shown as a QR code by pair.mjs: the phone camera opens the app with it.
+// Pairing link shown as a QR code by infra/compose/pair.sh: the phone camera opens the app with it.
 export const PAIR_PREFIX = 'bigbro://pair?c=';
 export const pairingLink = (p) => PAIR_PREFIX + encodeURIComponent(JSON.stringify(p));
 
@@ -30,6 +30,15 @@ export function parsePairing(text) {
     throw new Error("Ce QR code n'est pas celui de BigBro.");
   }
   return { url: p.url.endsWith('/') ? p.url : p.url + '/', user: String(p.user), password: String(p.password) };
+}
+
+// What the PC answered to a GET of the upload folder (null: no answer at all). It has nothing to show
+// there: 404 means the login is accepted.
+export function pcState(status) {
+  if (status === 404 || status === 200) return { ok: true, text: 'PC joignable. Tout est prêt.' };
+  if (status === 401 || status === 403) return { error: true, text: 'Le PC répond, mais refuse ce code. Scanne le nouveau QR affiché par le PC.' };
+  if (status === null) return { error: true, text: 'PC injoignable. Vérifie que le PC est allumé et que Tailscale est activé sur ce téléphone.' };
+  return { error: true, text: `Le PC répond, mais avec une erreur (${status}).` };
 }
 
 export const uploadUrl = (base, name) => base + encodeURIComponent(name);

@@ -44,25 +44,26 @@ for another language or zone.
 
 ## Install
 
-Requirements: Docker with Compose, and [Tailscale](https://tailscale.com) on the machine and the phone.
+**The easy way: let an AI do it.** Open [Claude Code](https://code.claude.com) (or another assistant that can
+run commands) on the computer that will transcribe, and send it:
+
+> Install BigBro on this computer by following https://github.com/Ilangour/bigbro/blob/main/INSTALL-AI.md
+
+**By hand.** Requirements: Docker with Compose (12 GB of memory), and [Tailscale](https://tailscale.com) on
+the machine and the phone, with the same account. No other account is needed.
 
 ```bash
-cd infra/compose
-mkdir -p ../../data/inbox ../../data/webdav-locks  # where recordings arrive
-./gen-password.sh        # creates secrets/: WebDAV login, Postgres password, MCP token
-touch secrets/hf-token   # paste a Hugging Face token for pyannote into it (empty = no speakers)
-docker compose up -d --build
-./mcp-register.sh        # registers the "bigbro" MCP server in Claude Code
+git clone https://github.com/Ilangour/bigbro && cd bigbro
+infra/compose/setup.sh           # checks, passwords, services, then the QR code for the phone; can be run again
+infra/compose/mcp-register.sh    # optional: search from Claude Code
 ```
 
-The WebDAV port only listens on 127.0.0.1. Expose it to your tailnet (and nothing else) with:
+When something is missing, `setup.sh` prints `TODO:` with what to do. The WebDAV port only listens on
+127.0.0.1 and is opened to your tailnet, and nothing else, with
+`tailscale serve --bg --tcp 8090 tcp://localhost:8090` (undo with `tailscale serve reset`).
 
-```bash
-tailscale serve --bg --tcp 8090 tcp://localhost:8090   # sudo on Linux; undo with: tailscale serve reset
-```
-
-With the BigBro app (`app/`), run `node app/pair.mjs` (after `npm install` in `app/`) and scan the QR code
-it shows: it holds the address and the login, so show it to your own phone only. With another recording app,
+Scan the QR code with the BigBro app (`infra/compose/pair.sh` shows it again): it holds the address and the
+login, so show it to your own phone only. With another recording app,
 set the WebDAV upload to `http://<tailscale-name-of-the-machine>:8090/`, the login from
 `secrets/webdav-password.txt`, and a split of 15 minutes.
 
@@ -81,7 +82,7 @@ the same name, and the search only returns the passages of the token's owner).
 
 ```bash
 infra/compose/add-user.sh alice   # login in secrets/users/alice.txt, search token in secrets/mcp-tokens/alice
-node app/pair.mjs alice           # QR code for alice's phone: her uploads go to .../alice/
+infra/compose/pair.sh alice       # QR code for alice's phone: her uploads go to .../alice/
 ```
 
 The login made by `gen-password.sh` (`bigbro`, or the name given to it, then also set as `DEFAULT_OWNER`) uploads to the top of the inbox. Its recordings, and
@@ -181,4 +182,6 @@ applies at work) and check what applies where you live before any use.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Speakers are told apart with
+[pyannote speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1)
+(pyannoteAI, CC-BY-4.0), downloaded unmodified from its ungated copy at the first start.

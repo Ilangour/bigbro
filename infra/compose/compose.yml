@@ -17,19 +17,17 @@ services:
     restart: unless-stopped
 
   # Transcribes each stable recording in data/inbox (faster-whisper + pyannote, CPU).
-  # No port exposed. The secrets/hf-token file must exist (empty = no speakers).
+  # No port exposed.
   transcriber:
     build: ../../transcriber
     user: "${UID:-1000}:${GID:-1000}"
     environment:
-      HF_TOKEN_FILE: /run/secrets/hf-token
       THREADS: "${TRANSCRIBER_THREADS:-6}"
       TZ: "${TZ:-Europe/Paris}"  # the phone's time zone: recording names are in local time
       DEFAULT_OWNER: "${DEFAULT_OWNER:-me}"  # owner of files at the top of data/inbox (single-user login)
       PYANNOTE_METRICS_ENABLED: "false"  # no pyannote telemetry
     volumes:
       - ${DATA_DIR:-../../data}:/data
-      - ./secrets/hf-token:/run/secrets/hf-token:ro
       - models:/models
     restart: unless-stopped
     # Caps so the machine stays responsive (the kernel kills the container above 6 GB, it restarts).

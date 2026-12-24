@@ -11,6 +11,7 @@ import {
   basicAuth, msUntilPartEnd, parsePairing, partName, recordingPrefix, sendAll, uploadUrl,
 } from './logic';
 import Dashboard, { useDashboard } from './Dashboard';
+import Guide, { checkPc } from './Guide';
 import { BOTTOM, C, TOP } from './theme';
 
 // Speech for Whisper: mono, 16 kHz (what the transcriber decodes to anyway), AAC in .m4a.
@@ -36,6 +37,7 @@ export default function App() {
   const recorder = useAudioRecorder(OPTIONS, (st) => onStatus.current?.(st));
   const [pairing, setPairing] = useState(null);
   const [scanning, setScanning] = useState(false);
+  const [guide, setGuide] = useState(false); // first launch, or "Relier un PC"
   const [recording, setRecording] = useState(null); // { prefix, startMs, part }
   const [waiting, setWaiting] = useState([]);
   const [sending, setSending] = useState(false);
@@ -183,7 +185,7 @@ export default function App() {
     if (!QUEUE.exists) QUEUE.create();
     refresh();
     SecureStore.getItemAsync('pairing').then((v) => {
-      if (!v) return;
+      if (!v) { setGuide(true); return; }
       pairingRef.current = JSON.parse(v);
       setPairing(pairingRef.current);
       upload();
@@ -192,7 +194,7 @@ export default function App() {
     const watcher = setInterval(watch, WATCH_MS);
     const tick = setInterval(() => setNow(Date.now()), 1000);
     const sub = AppState.addEventListener('change', (s) => { if (s === 'active') { refresh(); upload(); } });
-    // Pairing link opened from the phone camera (QR code of pair.mjs).
+    // Pairing link opened from the phone camera (QR code of pair.sh).
     const onLink = (url) => {
       if (!url?.startsWith('bigbro://pair')) return;
       try { onPaired(parsePairing(url)); } catch (e) { Alert.alert('QR code', e.message); }
@@ -213,6 +215,7 @@ export default function App() {
   };
 
   if (scanning) return <Scanner onPaired={onPaired} onCancel={() => setScanning(false)} />;
+  if (guide) return <Guide pairing={pairing} onScan={() => setScanning(true)} onClose={() => setGuide(false)} />;
 
   const elapsed = recording && mmss(now - recording.startMs);
   const go = (t) => { setTab(t); setTrail([]); };
@@ -247,13 +250,13 @@ export default function App() {
           ))}
 
           <Text style={s.section}>Ton PC</Text>
-          <Text style={s.muted}>{pairing ? 'Relié.' : 'Pas encore relié. Lance « node app/pair.mjs » sur le PC pour afficher le QR.'}</Text>
-          <Pressable onPress={() => setScanning(true)} style={s.link} accessibilityRole="button">
-            <Text style={s.linkText}>{pairing ? 'Rescanner le QR du PC' : 'Scanner le QR du PC'}</Text>
+          <PcState pairing={pairing} />
+          <Pressable onPress={() => setGuide(true)} style={s.link} accessibilityRole="button">
+            <Text style={s.linkText}>{pairing ? 'Relier un autre PC' : 'Relier un PC'}</Text>
           </Pressable>
         </ScrollView>
       ) : (
-        <Dashboard tab={tab} trail={trail} setTrail={setTrail} store={store} paired={!!pairing} onPair={() => setScanning(true)} />
+        <Dashboard tab={tab} trail={trail} setTrail={setTrail} store={store} paired={!!pairing} onPair={() => setGuide(true)} />
       )}
       <View style={s.tabs}>
         <Tab label="Projets" on={tab === 'projects'} onPress={() => go('projects')} />
@@ -274,6 +277,18 @@ export default function App() {
 
 // "2026-12-24_10-49-00 1.m4a" -> "10:49, partie 1"
 const partLabel = (n) => `${n.slice(11, 16).replace('-', ':')}, partie ${n.slice(20).replace('.m4a', '')}`;
+
+function PcState({ pairing }) {
+  const [state, setState] = useState(null);
+  const check = () => { setState({ text: 'Vérification…' }); checkPc(pairing).then(setState); };
+  useEffect(() => { if (pairing) check(); }, [pairing]);
+  if (!pairing) return <Text style={s.muted}>Pas encore relié. Tes enregistrements restent sur ce téléphone.</Text>;
+  return (
+    <Pressable onPress={check} accessibilityRole="button" accessibilityHint="Vérifie à nouveau">
+      <Text style={state?.ok ? s.ok : state?.error ? s.notice : s.muted}>{state?.text ?? 'Relié.'}</Text>
+    </Pressable>
+  );
+}
 
 const Tab = ({ label, on, onPress }) => (
   <Pressable onPress={onPress} style={s.tab} accessibilityRole="tab" accessibilityState={{ selected: on }}>

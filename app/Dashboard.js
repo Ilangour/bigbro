@@ -279,7 +279,7 @@ export default function Dashboard({ tab, trail, setTrail, store, paired, onPair 
       {!data ? (
         <View style={s.welcome}>
           <Text style={s.lead}>{!paired ? 'Relie BigBro à ton PC pour voir tes projets, tes tâches et tes discussions.' : loading ? 'Chargement…' : error}</Text>
-          {!loading && <Pressable onPress={paired ? load : onPair} style={s.primary} accessibilityRole="button"><Text style={s.primaryText}>{paired ? 'Réessayer' : 'Scanner le QR du PC'}</Text></Pressable>}
+          {!loading && <Pressable onPress={paired ? load : onPair} style={s.primary} accessibilityRole="button"><Text style={s.primaryText}>{paired ? 'Réessayer' : 'Relier un PC'}</Text></Pressable>}
         </View>
       ) : page ? (
         project ? <Project key={project.id} p={project} done={done} toggle={toggle} open={open} /> : <Person data={data} name={page.person} open={open} />

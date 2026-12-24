@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf } from './logic.js';
+import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState } from './logic.js';
 
 test('names match what the transcriber parses', () => {
   const prefix = recordingPrefix(new Date(2026, 11, 2, 9, 5, 7));
@@ -67,4 +67,11 @@ test('dashboard: dates, search, timeline and people', () => {
   assert.deepEqual(timeline([p]).map(([d, l]) => [d, l.map((x) => x.e.start)]), [['2026-12-09', ['10:00', '08:00']], ['2026-12-08', ['09:00']]]);
   const people = peopleOf([p]);
   assert.deepEqual(people.map((x) => [x.name, x.episodes.length, x.awaited.length]), [['Zoé', 2, 0], ['Léo', 1, 0], ['Max', 0, 1]]);
+});
+
+test('the PC check tells a wrong login from an unreachable PC', () => {
+  assert.ok(pcState(404).ok);
+  assert.match(pcState(401).text, /QR/);
+  assert.match(pcState(null).text, /Tailscale/);
+  assert.ok(pcState(503).error);
 });

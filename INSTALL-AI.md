@@ -1,0 +1,55 @@
+# Installing BigBro: instructions for an AI assistant
+
+You are installing BigBro on the computer of someone who may not be technical. BigBro records their day with a
+phone app and transcribes it on this computer. Do as much as you can yourself. Speak their language, in short
+plain sentences, one action at a time, and wait for them when you need them.
+
+## Rules
+- Ask before installing software, and before any restart.
+- Never ask for a password, and never display the files in `infra/compose/secrets/`, QR code included.
+  Administrator passwords and sign-ins are typed by the person, in their own window.
+- Do not open any port to the Internet, do not turn on `tailscale funnel`, do not weaken the firewall.
+- Only install from the official sources named here. If a step fails twice, say what blocks and stop.
+
+## 1. Look at the computer
+System, memory, free disk, and whether Git, Docker and Tailscale are there. Needed: 16 GB of memory and 25 GB
+free. Below that, tell the person before going on. If it is a work computer, ask whether they may install software.
+
+## 2. Install what is missing
+- **Linux**: Docker Engine with the Compose plugin and Tailscale, from their official repositories.
+- **Mac**: Docker Desktop and Tailscale, from their official sites. *Not tested yet.*
+- **Windows**: WSL 2 (`wsl --install`, restart needed), Docker Desktop with WSL integration on, Tailscale for
+  Windows. Run every command below inside WSL. *Not tested yet.*
+- Docker needs 12 GB of memory: Docker Desktop > Settings > Resources, or `.wslconfig` on Windows.
+
+Tailscale is a private, encrypted link between the phone and this computer. Have the person open it and sign in
+(Google, Apple or Microsoft account). Note which account they used: **the phone needs the same one**.
+
+## 3. Install BigBro
+```bash
+git clone https://github.com/Ilangour/bigbro ~/bigbro   # or: git -C ~/bigbro pull --ff-only
+~/bigbro/infra/compose/setup.sh
+```
+The first run downloads about 10 GB: run it in the background and give news. A line starting with `TODO:` says
+what to do; do it, then run the script again. It is finished when it prints `READY`.
+
+## 4. Connect the phone
+The script opens the QR code on the screen (`infra/compose/secrets/pairing.png`). Ask the person to:
+1. install Tailscale on the phone, sign in with the same account and turn it on;
+2. in the BigBro app, scan the QR code. The app then checks the connection by itself.
+
+Then have them record one minute and stop, and check that a file arrives in `data/transcripts/` a few minutes
+later. Do not display its content. Delete `infra/compose/secrets/pairing.png` at the end.
+
+## 5. Live dashboard (optional)
+Explain first: the **text** of the transcripts is sent to Anthropic, never the audio. Without it, everything
+stays on this computer. If they agree and Claude Code is signed in here with their own account:
+- Linux, or WSL with systemd: `infra/systemd/install-dashboard.sh me`
+- elsewhere: run `python3 dashboard/dashboard.py me` every 2 minutes with the system's own scheduler.
+
+## 6. Before you leave
+- The computer must be on to transcribe. When it is off, recordings wait on the phone. Offer to turn off sleep
+  while plugged in, and to start Docker and Tailscale at login.
+- Remind them that the people they record must agree to it (README, "Data and privacy").
+- Sum up in five lines: what is installed, where the data is (`data/`), how to stop (`docker compose stop` in
+  `infra/compose`), how to update (`git pull`, then `setup.sh` again).

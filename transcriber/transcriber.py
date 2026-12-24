@@ -24,13 +24,15 @@ VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", "0.6"))
 # Sensitivity of the Silero silence filter (faster-whisper default 0.5): lower = keeps faint voices
 # (phone in a pocket, low voice), at the cost of a few possible hallucinations on noise.
 VAD_THRESHOLD = float(os.environ.get("VAD_THRESHOLD", "0.35"))
-TOKEN_FILE = Path(os.environ.get("HF_TOKEN_FILE", "/run/secrets/hf-token"))
 # Whisper retries a doubtful passage by random sampling (temperature fallback, which avoids loops):
 # a fixed seed makes the same file always give the same text, so two runs can be compared.
 SEED = int(os.environ.get("WHISPER_SEED", "0"))
 THREADS = int(os.environ.get("THREADS", "6"))  # leaves cores free so the machine stays usable
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "large-v3-turbo")  # bench: phone-sized models (small, base)
-DIAR_MODEL = "pyannote/speaker-diarization-community-1"
+# Same files as pyannote/speaker-diarization-community-1 (compared by SHA-256), without its access form:
+# no Hugging Face account needed. Licence CC-BY-4.0. Pinned: a change there cannot reach us.
+DIAR_MODEL = "pyannote-community/speaker-diarization-community-1"
+DIAR_REVISION = "8a527374977391da736e0daaef26855d949d9685"
 AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".ogg", ".opus"}
 POLL_S = 30
 SPLIT_S = int(os.environ.get("SPLIT_S", 900))  # duration of one part: PART_S in app/logic.js, Audio Memos "Split" setting
@@ -222,21 +224,16 @@ def onnx_embeddings(pipeline):
 
 
 def load_diarizer():
-    """Pipeline pyannote, or None (with the reason in the logs) if the token is missing or rejected."""
-    jeton = TOKEN_FILE.read_text().strip() if TOKEN_FILE.is_file() else ""
-    if not jeton:
-        log.warning("NO DIARIZATION: Hugging Face token missing or empty (%s). "
-                    "Transcribing without speakers (speaker = null).", TOKEN_FILE)
-        return None
+    """Pipeline pyannote, or None (with the reason in the logs) if it cannot be loaded."""
     try:
         import torch
         from pyannote.audio import Pipeline
         torch.set_num_threads(THREADS)
-        pipeline = Pipeline.from_pretrained(DIAR_MODEL, token=jeton)
+        pipeline = Pipeline.from_pretrained(DIAR_MODEL, revision=DIAR_REVISION)
         onnx_embeddings(pipeline)
         log.info("Diarization ready: %s", DIAR_MODEL)
         return pipeline
-    except Exception as e:  # invalid token, model terms not accepted, network…
+    except Exception as e:  # network, disk…
         log.error("NO DIARIZATION: could not load %s (%s: %s). "
                   "Transcribing without speakers.", DIAR_MODEL, type(e).__name__, e)
         return None
@@ -352,7 +349,7 @@ def main():
                 sizes[path] = st.st_size  # still uploading: look again next round
                 continue
             sizes.pop(path)
-            if not diarizer:  # the token may arrive after startup
+            if not diarizer:  # no network at startup: try again
                 diarizer = load_diarizer()
             if diarizer and owner not in voices:
                 voices[owner] = load_voices(diarizer, VOICES / owner)

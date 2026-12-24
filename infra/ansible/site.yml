@@ -121,13 +121,6 @@
             creates: "{{ bigbro_compose_dir }}/secrets/mcp-token"
           no_log: true
 
-        - name: Create an empty Hugging Face token file if absent (empty = no speakers)
-          ansible.builtin.copy:
-            content: ""
-            dest: "{{ bigbro_compose_dir }}/secrets/hf-token"
-            force: false
-            mode: "0600"
-
         - name: Build and start the services
           ansible.builtin.command:
             cmd: docker compose up -d --build
