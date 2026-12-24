@@ -108,8 +108,9 @@ journalctl --user -u bigbro-dashboard@yourname -f
 
 It uses the [Claude Code](https://code.claude.com) installed and signed in on the machine: **the text of the
 transcripts is sent to Anthropic** with that account (never the audio). Without it, everything else stays
-local. For someone added with `add-user.sh`, put an API key in `infra/compose/secrets/anthropic-<name>`: a Claude
-subscription is for the person who pays it, so the dashboard of a guest never uses yours. The model is set with `DASHBOARD_MODEL` (default `opus`); the instructions are in `dashboard/prompt.md`.
+local. Someone added with `add-user.sh` connects their own AI: an Anthropic
+API key, sent from the app (My AI), or their Claude subscription, by signing in themselves on this machine with
+`infra/dashboard/claude-login.sh <name>`. Their dashboard never uses your account. The model is set with `DASHBOARD_MODEL` (default `opus`); the instructions are in `dashboard/prompt.md`.
 
 ## Install with Ansible
 

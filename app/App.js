@@ -12,6 +12,7 @@ import {
 } from './logic';
 import Dashboard, { useDashboard } from './Dashboard';
 import Guide, { checkPc } from './Guide';
+import Ai, { AI_STATE } from './Ai';
 import { BOTTOM, C, TOP } from './theme';
 
 // Speech for Whisper: mono, 16 kHz (what the transcriber decodes to anyway), AAC in .m4a.
@@ -37,6 +38,7 @@ export default function App() {
   const recorder = useAudioRecorder(OPTIONS, (st) => onStatus.current?.(st));
   const [pairing, setPairing] = useState(null);
   const [scanning, setScanning] = useState(false);
+  const [ai, setAi] = useState(false); // "Mon IA" is open
   const [guide, setGuide] = useState(false); // first launch, or "Relier un PC"
   const [recording, setRecording] = useState(null); // { prefix, startMs, part }
   const [waiting, setWaiting] = useState([]);
@@ -217,6 +219,8 @@ export default function App() {
   if (scanning) return <Scanner onPaired={onPaired} onCancel={() => setScanning(false)} />;
   if (guide) return <Guide pairing={pairing} onScan={() => setScanning(true)} onClose={() => setGuide(false)} />;
 
+  if (ai && pairing) return <Ai pairing={pairing} state={store.data?.ai} onClose={() => { setAi(false); store.load(true); }} onSent={() => store.load(true)} />;
+
   const elapsed = recording && mmss(now - recording.startMs);
   const go = (t) => { setTab(t); setTrail([]); };
   return (
@@ -254,9 +258,19 @@ export default function App() {
           <Pressable onPress={() => setGuide(true)} style={s.link} accessibilityRole="button">
             <Text style={s.linkText}>{pairing ? 'Relier un autre PC' : 'Relier un PC'}</Text>
           </Pressable>
+
+          {pairing && (
+            <>
+              <Text style={s.section}>Mon IA</Text>
+              <Text style={store.data?.ai === 'refused' ? s.notice : s.muted}>{AI_STATE[store.data?.ai] ?? 'Elle remplit ton tableau de bord.'}</Text>
+              <Pressable onPress={() => setAi(true)} style={s.link} accessibilityRole="button">
+                <Text style={s.linkText}>{store.data?.ai === 'ok' ? 'Changer d’IA' : 'Brancher mon IA'}</Text>
+              </Pressable>
+            </>
+          )}
         </ScrollView>
       ) : (
-        <Dashboard tab={tab} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} />
+        <Dashboard tab={tab} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} onAi={() => setAi(true)} />
       )}
       <View style={s.tabs}>
         <Tab label="Projets" on={tab === 'projects'} onPress={() => go('projects')} />

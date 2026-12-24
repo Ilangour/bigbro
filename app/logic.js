@@ -41,6 +41,8 @@ export function pcState(status) {
   return { error: true, text: `Le PC répond, mais avec une erreur (${status}).` };
 }
 
+export const looksLikeKey = (key) => /^sk-ant-[A-Za-z0-9_-]{20,300}$/.test(key.trim());
+
 export const uploadUrl = (base, name) => base + encodeURIComponent(name);
 
 export const basicAuth = (user, password) => 'Basic ' + btoa(`${user}:${password}`);

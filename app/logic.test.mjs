@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt } from './logic.js';
+import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt, looksLikeKey } from './logic.js';
 
 test('names match what the transcriber parses', () => {
   const prefix = recordingPrefix(new Date(2026, 11, 2, 9, 5, 7));
@@ -85,4 +85,9 @@ test('search: the excerpt starts where the word is', () => {
   const p = '2026-12-15 15:02\nilan : Bonjour.\nSPEAKER_01 : Le quai Élevé.\nilan : Oui.';
   assert.equal(excerpt(p, 'eleve', 'ilan'), 'Voix 2 : Le quai Élevé.\nToi : Oui.');
   assert.equal(excerpt(p, 'autre', 'ilan').split('\n')[0], 'Toi : Bonjour.');
+});
+
+test('an API key is recognised before it is sent', () => {
+  assert.ok(looksLikeKey(` sk-ant-${'x'.repeat(40)}\n`));
+  assert.ok(!looksLikeKey('sk-ant-') && !looksLikeKey('hello') && !looksLikeKey(`sk-ant-${'x'.repeat(30)} rm`));
 });

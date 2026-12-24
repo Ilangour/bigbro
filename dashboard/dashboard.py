@@ -7,8 +7,9 @@ checked here before they are applied. If it fails (no network, usage limit), the
 and are taken at the next run.
 
 Uses the Claude Code installed on this machine: with the account of its owner for their own dashboard,
-with an API key for the others (infra/compose/secrets/anthropic-<owner>), because a Claude subscription
-is for the person who pays it. The text of the transcripts is sent to Anthropic, never the audio.
+with their own for the others, because a Claude subscription is for the person who pays it. They send an
+API key from the app (kept in infra/compose/secrets/anthropic-<owner>), or sign in themselves, on this
+machine, with claude-login.sh. The text of the transcripts is sent to Anthropic, never the audio.
 
   dashboard.py <owner>              process what is new
   dashboard.py <owner> --skip-all   mark every present transcript as processed (existing dashboard)
@@ -190,22 +191,42 @@ def read(path):
     return start, start + timedelta(seconds=d["audio_seconds"]), "\n".join(lines)
 
 
-def key_of(owner):
-    """The API key of this owner, or None to use the account Claude Code is signed in with. A guest
-    (login made by add-user.sh) without a key is refused."""
-    file = SECRETS / f"anthropic-{owner}"
-    key = file.read_text().strip() if file.is_file() else ""
-    if not key and (SECRETS / "users" / f"{owner}.txt").exists():
-        raise SystemExit(f"{owner} is a guest: an API key is needed in {file}")
-    return key or None
+class Refused(Exception):
+    """The AI account of this user does not work: they have to act, trying again will not help."""
 
 
-def ask(request, key=None):
+def take_key(owner, folder):
+    """Moves the key sent by the app out of the upload folder. An empty file takes the key away."""
+    sent, kept = folder / "ai-key.txt", SECRETS / f"anthropic-{owner}"
+    if not sent.is_file():
+        return False
+    key = sent.read_text(errors="replace").strip()
+    sent.unlink()
+    kept.unlink(missing_ok=True)
+    if re.fullmatch(r"sk-ant-[A-Za-z0-9_-]{20,300}", key):
+        with open(os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(key)
+    return True
+
+
+def account_of(owner):
+    """The environment that gives Claude Code the account of this owner; None if they have none yet.
+    The owner of the machine uses the one it is signed in with; a guest (add-user.sh) never does."""
+    file, login = SECRETS / f"anthropic-{owner}", SECRETS / f"claude-{owner}"
+    if file.is_file() and (key := file.read_text().strip()):
+        return {"ANTHROPIC_API_KEY": key}
+    if login.is_dir():
+        return {"CLAUDE_CONFIG_DIR": str(login)}
+    return None if (SECRETS / "users" / f"{owner}.txt").exists() else {}
+
+
+def ask(request, account):
     """Claude's answer, checked against SCHEMA by Claude Code. No tools, none of the user's settings."""
     claude = shutil.which("claude") or str(Path.home() / ".local/bin/claude")
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
-    if key:
-        env["ANTHROPIC_API_KEY"] = key
+    if account:  # never two accounts at once
+        env.pop("ANTHROPIC_API_KEY", None)
+        env |= account
     with tempfile.TemporaryDirectory() as empty:
         r = subprocess.run(
             [claude, "-p", "--safe-mode", "--strict-mcp-config", "--tools", "", "--no-session-persistence",
@@ -217,7 +238,10 @@ def ask(request, key=None):
     except ValueError:
         raise SystemExit(f"Claude Code failed ({r.returncode}): {(r.stderr or r.stdout)[-300:]}")
     if r.returncode or answer.get("is_error") or not isinstance(answer.get("structured_output"), dict):
-        raise SystemExit(f"Claude Code failed ({r.returncode}): {str(answer.get('result'))[-300:]}")
+        reason = str(answer.get("result"))[-300:]
+        if account and re.search(r"invalid.*api.key|authentication|not logged in|/login|credit balance|401|403", reason, re.I):
+            raise Refused(reason)
+        raise SystemExit(f"Claude Code failed ({r.returncode}): {reason}")
     return answer["structured_output"], answer
 
 
@@ -254,12 +278,28 @@ def main():
         save(seen_file, sorted(seen | {f.name for f in files}))
         return print(f"{len(files)} transcripts marked as processed")
 
+    account = account_of(args.owner)
+    if (key_changed := take_key(args.owner, public.parent)):
+        account = account_of(args.owner)
+
+    def tell(ai):
+        """ai: "ok", "missing" or "refused", shown by the app."""
+        if board.get("ai") != ai or not public.exists():
+            board["ai"] = ai
+            save(board_file, board)
+            save(public, board)
+
+    if account is None:
+        return tell("missing")  # the transcripts wait: they are taken once an AI is connected
+    if key_changed or board.get("ai") == "missing":
+        tell("ok")
+    if board.get("ai") == "refused" and not key_changed and datetime.now().minute % 30 > 2:
+        return  # no use insisting every 2 minutes; credit may have been added
     pending = sorted((*read(f), f) for f in files)
     if silent := [f.name for *_, text, f in pending if not text]:
         seen |= set(silent)
         save(seen_file, sorted(seen))
     pending = [x for x in pending if x[2]]
-    key = key_of(args.owner) if pending else None
     while pending:
         batch, size = [], 0
         while pending and (not batch or size + len(pending[0][2]) <= MAX_CHARS):
@@ -271,10 +311,16 @@ def main():
         tail = json.loads(context.read_text()) if context.exists() else None
         follows = tail and timedelta(0) <= first - datetime.fromisoformat(tail["end"]) + timedelta(minutes=1) < timedelta(minutes=30)
         with_ids(board)
-        change, answer = ask(
+        request = (
             f"The user is \"{args.owner}\" (also their speaker label, once their voice is known; before that, find them among the voices). It is {datetime.now():%Y-%m-%d %H:%M}.\n\n"
             f"<dashboard updated=\"{board['updated']}\">\n{digest(board)}\n</dashboard>\n\n"
-            f"<already_processed>\n{tail['text'] if follows else ''}\n</already_processed>\n\n<new_transcript>\n{text}\n</new_transcript>", key)
+            f"<already_processed>\n{tail['text'] if follows else ''}\n</already_processed>\n\n<new_transcript>\n{text}\n</new_transcript>")
+        try:
+            change, answer = ask(request, account)
+        except Refused as e:
+            tell("refused")
+            raise SystemExit(f"AI account refused: {e}")
+        board["ai"] = "ok"
         if board_file.exists():
             shutil.copy2(board_file, home / "history" / f"{datetime.now():%Y-%m-%d_%H-%M-%S}.json")
             for old in sorted((home / "history").glob("*.json"))[:-KEEP]:

@@ -275,7 +275,7 @@ function Person({ data, name, open }) {
 const TITLES = { projects: 'Projets', todo: 'À faire', activity: 'Journées', people: 'Personnes' };
 
 // `trail`: pages opened from the tab (a project, a person), last one on screen.
-export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair }) {
+export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair, onAi }) {
   const { data, done, toggle, error, loading, load } = store;
   const paired = !!pairing;
   const [query, setQuery] = useState('');
@@ -307,6 +307,13 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
       )}
       {error && data && tab !== 'activity' && <Text style={s.stale}>{error} {data.updated ? `Dernière version du ${shortDate(data.updated.slice(0, 10))}.` : ''}</Text>}
 
+      {!page && tab !== 'activity' && data && ['missing', 'refused'].includes(data.ai) && (
+        <Pressable onPress={onAi} style={({ pressed }) => [s.connect, pressed && s.pressed]} accessibilityRole="button">
+          <Text style={s.strong}>{data.ai === 'missing' ? 'Branche ton IA' : 'Ton IA ne répond plus'}</Text>
+          <Text style={s.body}>{data.ai === 'missing' ? 'Elle lit tes textes et remplit cette page. Il te faut ton propre compte Claude ou une clé API.' : 'Ta clé est refusée ou n’a plus de crédit.'}</Text>
+          <Text style={s.link}>{data.ai === 'missing' ? 'Brancher' : 'Corriger'}</Text>
+        </Pressable>
+      )}
       {!page && tab === 'activity' && paired ? (
         <Days data={data} api={api} pairing={pairing} query={words} setQuery={setWords} open={open} />
       ) : !data ? (
@@ -387,6 +394,7 @@ const s = StyleSheet.create({
   stale: { color: C.amber, fontSize: 14, lineHeight: 20, marginBottom: 12 },
   updated: { color: C.dim, fontSize: 13, marginTop: 20, textAlign: 'center' },
   empty: { color: C.dim, fontSize: 16, marginTop: 24 },
+  connect: { backgroundColor: C.raised, borderRadius: 14, padding: 16, gap: 6, marginBottom: 12 },
   welcome: { marginTop: 20, gap: 24 },
   primary: { backgroundColor: C.accent, borderRadius: 12, paddingVertical: 15, alignItems: 'center' },
   primaryText: { color: '#fff', fontSize: 17, fontWeight: '600' },

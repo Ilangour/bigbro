@@ -2,7 +2,7 @@ import tempfile
 from pathlib import Path
 
 import dashboard
-from dashboard import SCHEMA, apply, key_of, with_ids
+from dashboard import SCHEMA, account_of, apply, take_key, with_ids
 
 EMPTY = {k: [] for k in SCHEMA["properties"]} | {"private": 0}
 TODAY = "2026-12-24"
@@ -61,12 +61,15 @@ assert [q["id"] for q in b["projects"]] == ["van", "stock"] and b["projects"][0]
 dashboard.SECRETS = Path(tempfile.mkdtemp())
 (dashboard.SECRETS / "users").mkdir()
 (dashboard.SECRETS / "users/mia.txt").touch()
-assert key_of("me") is None
-try:
-    key_of("mia")
-    raise AssertionError("a guest must not use the owner's account")
-except SystemExit:
-    pass
-(dashboard.SECRETS / "anthropic-mia").write_text("k\n")
-assert key_of("mia") == "k"
+assert account_of("me") == {} and account_of("mia") is None  # a guest never uses the owner's account
+box = Path(tempfile.mkdtemp())
+assert not take_key("mia", box)
+(box / "ai-key.txt").write_text("sk-ant-" + "x" * 30 + "\n")
+assert take_key("mia", box) and not list(box.iterdir())
+assert account_of("mia") == {"ANTHROPIC_API_KEY": "sk-ant-" + "x" * 30}
+assert (dashboard.SECRETS / "anthropic-mia").stat().st_mode & 0o777 == 0o600
+(box / "ai-key.txt").write_text("not a key; rm -rf")  # refused, and the old one is gone
+assert take_key("mia", box) and account_of("mia") is None
+(dashboard.SECRETS / "claude-mia").mkdir()
+assert account_of("mia") == {"CLAUDE_CONFIG_DIR": str(dashboard.SECRETS / "claude-mia")}
 print("OK")
