@@ -1,0 +1,80 @@
+#!/bin/sh
+# Tests check.sh with fake docker, curl and df, in a temporary folder. Never touches real data or a real address.
+T=$(mktemp -d) || exit 2
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/compose/secrets" "$T/bin"
+cp "$(dirname "$0")/check.sh" "$T/compose/" || exit 2
+echo http://example.invalid/x > "$T/compose/secrets/ntfy-url"
+cat > "$T/bin/docker" <<'F'
+#!/bin/sh
+for last; do :; done
+[ "$last" = "$(cat "$HOME/down" 2>/dev/null)" ] || echo running
+F
+cat > "$T/bin/curl" <<'F'
+#!/bin/sh
+[ -f "$HOME/offline" ] && exit 6
+echo sent >> "$HOME/curls"
+F
+cat > "$T/bin/df" <<'F'
+#!/bin/sh
+echo "Use%"; echo " 50%"
+F
+chmod +x "$T"/bin/*
+
+D=$T/data bad=0
+fresh() { rm -rf "$D" "$T/curls" "$T/offline" "$T/down"; mkdir -p "$D/inbox/mia" "$D/transcripts/mia" "$D/failed/mia" "$D/dashboard/mia"; }
+check() { HOME=$T PATH=$T/bin:/usr/bin:/bin DATA_DIR=$D sh "$T/compose/check.sh" > "$T/out" 2>&1; code=$?; }
+alerts() { if [ -f "$T/curls" ]; then wc -l < "$T/curls"; else echo 0; fi; }
+is() { if [ "$2" -eq "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2, expected $3"; cat "$T/out"; bad=1; fi; }
+part() { echo x > "$D/inbox/mia/2026-12-25_09-00-00 $1.m4a"; touch -d "$2" "$D/inbox/mia/2026-12-25_09-00-00 $1.m4a"; }
+
+fresh; check
+is "nothing wrong: exit code" $code 0
+is "nothing wrong: no output" "$(wc -c < "$T/out")" 0
+
+fresh; part 1 '2 hours ago'; for i in 1 2 3 4; do check; done
+is "a problem: exit code" $code 1
+is "one unchanged problem, 4 checks: alerts" "$(alerts)" 1
+part 2 '2 hours ago'; check
+is "same problem, another count" "$(alerts)" 1
+echo x > "$D/failed/mia/a.m4a"; echo e > "$D/failed/mia/a.m4a.error.txt"; check; check
+is "a new kind of problem" "$(alerts)" 2
+is "a failed recording counts as 1" "$(grep -c '^1 recording(s) in data/failed' "$T/out")" 1
+rm "$D"/inbox/mia/*; check
+is "one of the two solved" "$(alerts)" 2
+part 3 '2 hours ago'; check
+is "it came back" "$(alerts)" 3
+rm "$D"/inbox/mia/* "$D"/failed/mia/*; check
+is "all solved" $code 0
+echo x > "$D/failed/mia/b.m4a"; check
+is "a new failure later" "$(alerts)" 4
+
+fresh; echo rag > "$T/down"; check; echo db > "$T/down"; check
+is "another service down" "$(alerts)" 2
+
+fresh; part 1 '2 hours ago'; touch "$T/offline"; check; check
+is "phone alert not sent: exit code" $code 1
+rm "$T/offline"; check; check
+is "sent once it works again" "$(alerts)" 1
+
+fresh; echo '{}' > "$D/transcripts/mia/old.json"; touch -d '9 hours ago' "$D/transcripts/mia/old.json"; part 1 now; check
+is "a part just arrived after a quiet night" $code 0
+part 1 '2 hours ago'; echo '{}' > "$D/transcripts/mia/new.json"; check
+is "a queue that moves" $code 0
+
+fresh; echo '["seen 1.json"]' > "$D/dashboard/mia/processed.json"; touch -d '5 hours ago' "$D/dashboard/mia/processed.json"
+echo '{"ai": "ok"}' > "$D/dashboard/mia/dashboard.json"
+echo '{}' > "$D/transcripts/mia/seen 1.json"; touch -d '3 hours ago' "$D/transcripts/mia/seen 1.json"; check
+is "a transcript written again" $code 0
+echo '{}' > "$D/transcripts/mia/late 1.json"; check
+is "a transcript that just arrived" $code 0
+touch -d '3 hours ago' "$D/transcripts/mia/late 1.json"; check
+is "a dashboard falling behind" "$(grep -c '^1 dashboard(s)' "$T/out")" 1
+is "whose it is stays private" "$(grep -c 'mia\|late 1' "$T/out")" 0
+echo '{"ai": "refused"}' > "$D/dashboard/mia/dashboard.json"; check
+is "AI refused: the app tells" $code 0
+
+fresh; rm "$T/compose/secrets/ntfy-url"; part 1 '2 hours ago'; check
+is "no phone alerts set up: still printed" $code 1
+is "and nothing sent" "$(alerts)" 0
+exit $bad
