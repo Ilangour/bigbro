@@ -13,6 +13,14 @@ assert [s["speaker"] for s in assign_speakers(segs, turns)] == ["SPEAKER_00", "S
 assert assign_speakers([{"start": 0, "end": 1}], [])[0]["speaker"] is None
 print("ok assignment")
 
+# Heard by the voice filter, not written
+from transcriber import unheard
+assert unheard([(0, 10)], [(0, 4), (4.5, 7.5), (9, 10)]) == []             # small gaps between words
+assert unheard([(0, 10), (20, 22)], [(0, 4)]) == [[4, 10]]                 # 2 s alone: too short
+assert unheard([(0, 10), (30, 40)], [(4, 5), (28, 36)]) == [[0, 4], [5, 10], [36, 40]]
+assert unheard([(5, 9)], []) == [[5, 9]] and unheard([], [(0, 1)]) == []
+print("ok unheard")
+
 # Recognition of known voices
 import numpy as np
 from transcriber import name_speakers
@@ -21,8 +29,14 @@ embs = np.array([[0.9, 0.1], [0.5, 0.5], [np.nan, np.nan]])
 names = name_speakers(["A", "B", "C"], embs, voices, 0.8)
 assert names["A"][0] == "alice" and names["A"][1] > 0.99
 assert names["B"][0] is None          # equally far from both: under the threshold
-assert names["C"] == (None, None)     # no embedding (speaker too brief)
-assert name_speakers(["A"], embs[:1], {}, 0.5)["A"] == (None, None)  # no known voice
+assert names["C"] == (None, None, [])  # no embedding (speaker too brief)
+assert name_speakers(["A"], embs[:1], {}, 0.5)["A"] == (None, None, [])  # no known voice
+near = np.array([[0.75, 0.66], [0.9, 0.1]])  # cosines 0.75 / 0.66, then 0.99 / 0.11
+names = name_speakers(["A", "B"], near, voices, 0.6, 0.1)
+assert names["A"][0] is None and [n for _, n in names["A"][2]] == ["alice", "bob"]  # two close voices: no name
+assert names["B"][0] == "alice"
+assert name_speakers(["A"], near[:1], voices, 0.6)["A"][0] == "alice"  # no margin: the closest
+assert name_speakers(["A"], near[:1], {"alice": voices["alice"]}, 0.6, 0.1)["A"][0] == "alice"  # a single known voice
 print("ok voices")
 
 from pathlib import Path
@@ -155,3 +169,83 @@ with tempfile.TemporaryDirectory() as d:
     assert not any(name(3) in x or name(1) in x for x in lines)
     assert next(T.backup_patterns("a", ["b[1]*$.m4a"], [])) == "done/a/b\\[1\\]\\*$$.m4a"
 print("ok keep, delete, erase")
+
+# The queue: nothing blocks it, a full disk loses nothing. The real main(), fake models, invented files.
+import subprocess
+import sys
+CHILD = """
+import errno, json, os, sys, types
+fw = types.ModuleType("faster_whisper"); fw.WhisperModel = lambda *a, **k: None; sys.modules["faster_whisper"] = fw
+import transcriber as t
+t.load_diarizer, t.POLL_S, rounds = lambda: None, 0, [0]
+mode, last = sys.argv[1], int(sys.argv[2])
+def sleep(s):
+    rounds[0] += 1
+    if rounds[0] >= last: os._exit(0)
+t.time.sleep = sleep
+def process(path, whisper, diarizer, voices, out):
+    print("START", path.parent.name, path.stem[-1], flush=True)
+    if path.stem[-1] == "1" and path.parent.name == "mia":
+        if mode == "kill": os._exit(137)  # what the kernel does above mem_limit
+        if mode == "stop": os.kill(os.getpid(), 15)  # docker stop
+        if mode == "memory": raise MemoryError
+        if mode == "bad": raise ValueError("not audio")
+    if mode == "full" and rounds[0] < 6: raise OSError(errno.ENOSPC, "No space left on device")
+    out.mkdir(parents=True, exist_ok=True)
+    t.write(out / f"{path.stem}.json", "{}")
+t.process = process
+if mode == "full-everywhere":  # not even the count of attempts
+    real = t.write
+    def write(path, text):
+        if rounds[0] < 6: raise OSError(errno.ENOSPC, "No space left on device")
+        real(path, text)
+    t.write = write
+t.main()
+"""
+def queue(mode, starts=1, rounds=3):
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        for f in ("mia/1", "mia/2", "zoe/1"):
+            owner, n = f.split("/")
+            path = d / "inbox" / owner / f"2026-12-20_09-00-00 {n}.m4a"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+            os.utime(path, (datetime.now().timestamp() - 99,) * 2)
+        started = []
+        for _ in range(starts):
+            r = subprocess.run([sys.executable, "-c", CHILD, mode, str(rounds)], capture_output=True, text=True, timeout=60,
+                               env={**os.environ, "DATA_DIR": str(d), "DEFAULT_OWNER": "mia", "PYTHONPATH": str(Path(__file__).parent)})
+            assert r.returncode in (0, 137), r.stderr
+            started.append([line[6:] for line in r.stdout.splitlines() if line.startswith("START")])
+        there = lambda top: sorted(f"{p.parent.name}/{p.stem[-1]}" for p in (d / top).glob("*/*.m4a"))
+        why = "".join(p.read_text() for p in d.glob("failed/*/*.error.txt"))
+        assert not list(d.rglob("*.tmp"))
+        left = json.loads((d / "attempts.json").read_text()) if (d / "attempts.json").exists() else {}
+        return started, there("inbox"), there("done"), there("failed"), why, left
+started, *files, why, left = queue("kill", starts=4)  # 3 restarts by Docker
+assert files == [[], ["mia/2", "zoe/1"], ["mia/1"]] and "3 attempts" in why and left == {}, (started, files, why)
+assert started == [["mia 1"], ["mia 2", "zoe 1", "mia 1"], ["mia 1"], []], started  # last after its first attempt
+started, *files, why, left = queue("full", rounds=9)
+assert files == [[], ["mia/1", "mia/2", "zoe/1"], []] and len(started[0]) == 12 and left == {}, (started, files)
+assert queue("full", rounds=6)[1:4] == (["mia/1", "mia/2", "zoe/1"], [], [])  # after three tries, all still waiting
+assert queue("full-everywhere", rounds=9)[1:4] == ([], ["mia/1", "mia/2", "zoe/1"], [])
+started, *files, why, left = queue("memory", rounds=8)  # an attempt each time
+assert files == [[], ["mia/2", "zoe/1"], ["mia/1"]] and started[0].count("mia 1") == 3 and left == {}, (started, files)
+started, *files, why, left = queue("bad")
+assert files == [[], ["mia/2", "zoe/1"], ["mia/1"]] and why == "ValueError: not audio\n", (started, files, why)
+started, *files, why, left = queue("stop", starts=5)  # stopping the service is not a failed attempt
+assert files == [["mia/1", "mia/2", "zoe/1"], [], []] and not any(left.values()), (started, files, left)
+print("ok queue")
+
+# A transcript is complete or absent under its name, even if the power goes while it is written
+KILLED = """
+import os, sys, transcriber as t
+from pathlib import Path
+t.os.fsync = lambda fd: os._exit(137)
+t.write(Path(sys.argv[1]), "x" * 100000)
+"""
+with tempfile.TemporaryDirectory() as d:
+    out = Path(d) / "a.json"
+    r = subprocess.run([sys.executable, "-c", KILLED, str(out)], env={**os.environ, "PYTHONPATH": str(Path(__file__).parent)})
+    assert r.returncode == 137 and not out.exists() and not list(Path(d).glob("*.json"))
+print("ok write")
