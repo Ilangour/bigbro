@@ -26,7 +26,8 @@ MODEL_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
 THREADS = int(os.environ.get("THREADS", "4"))
 WINDOW_S = 60    # maximum duration of a passage
 POLL_S = 30
-RRF_K = 60       # usual RRF fusion constant
+WORDS_WEIGHT = 0.05  # share of the word search in the score. Chosen on the sets it was measured on (no
+                     # separate control set, none is real speech): see test_search.py before changing it.
 MAX_CHARS = 40_000  # cap for transcript(): ~12,000 tokens, under Claude Code's MCP limit
 TS = "YYYY-MM-DD HH24:MI:SS"
 
@@ -67,14 +68,13 @@ def build_passages(segments, started_at, window_s=WINDOW_S):
     return passages
 
 
-def rrf(rankings, k=RRF_K):
-    """RRF fusion: each ranking (list of ids, best first) gives 1/(k+rank) to its ids.
-    Returns [(id, score)] from best to worst."""
-    scores = {}
-    for ranking in rankings:
-        for rank, id_ in enumerate(ranking, 1):
-            scores[id_] = scores.get(id_, 0.0) + 1.0 / (k + rank)
-    return sorted(scores.items(), key=lambda item: -item[1])
+def fuse(candidates):
+    """candidates: [(id, cosine, word score)]. Adds the scores rather than the ranks: the meaning leads,
+    the words (relative to the best word score of this query) settle what is close.
+    Returns [(id, score)] from best to worst, equal scores by id."""
+    best = max((words for _, _, words in candidates), default=0) or 1
+    scored = [(id_, cosine + WORDS_WEIGHT * words / best) for id_, cosine, words in candidates]
+    return sorted(scored, key=lambda item: (-item[1], item[0]))
 
 
 def upload_gaps(files):
@@ -250,33 +250,33 @@ def search(query: str, since: str | None = None, until: str | None = None,
     speaker: keep only passages where this person speaks (e.g. "alice", "SPEAKER_01").
     limit: maximum number of passages (15 by default, 50 at most).
     Returns passages from most to least relevant: start, end, speakers, text, source file,
-    score (RRF fusion, only useful to compare passages with each other)."""
+    score (closeness of meaning plus a little for shared words, only useful to compare passages
+    of one search with each other)."""
     limit = max(1, min(limit, 50))
     params = {"q": query, "vec": str(embed([query])[0]), "n": limit * 4, "speaker": speaker or None,
               "since": parse_when(since), "until": parse_when(until, end=True), "owner": owner.get()}
     with db() as conn:
         # Native in pgvector >= 0.8: keeps scanning the index when filters discard neighbours.
         conn.execute("SET hnsw.iterative_scan = relaxed_order")
-        by_meaning = [r[0] for r in conn.execute(
-            f"SELECT id FROM passages WHERE {PASSAGE_FILTER} ORDER BY embedding <=> %(vec)s::vector LIMIT %(n)s",
-            params)]
+        # The nearest passages by meaning and the best ones by words, each with both scores.
         # ponytail: word ranking without rarity weighting (ts_rank_cd has no IDF, and the 'french'
-        # stop word list is short: "le", "comment" count). First the passages containing all the
-        # words (AND), then those containing some (OR), otherwise a natural-language question
-        # finds nothing. Side effect: "-word" does not really exclude.
-        # If the database grows and this ranking gets noisy: BM25 extension (ParadeDB pg_search).
-        by_words = [r[0] for r in conn.execute(
-            f"""WITH q AS (SELECT websearch_to_tsquery('french', %(q)s) AS all_words),
-                     qq AS (SELECT all_words, replace(all_words::text, ' & ', ' | ')::tsquery AS any_word FROM q)
-                SELECT id FROM passages, qq WHERE tsv @@ any_word AND {PASSAGE_FILTER}
-                ORDER BY (tsv @@ all_words) DESC, ts_rank_cd(tsv, any_word) DESC, id LIMIT %(n)s""", params)]
-        fused = rrf([by_meaning, by_words])[:limit]
+        # stop word list is short: "le", "comment" count), hence its small weight. Any word is enough,
+        # otherwise a natural-language question finds nothing. Side effect: "-word" does not really
+        # exclude. BM25 in plain SQL measured +0.01 nDCG for twice the time: not worth it yet.
         rows = {r[0]: r[1:] for r in conn.execute(
-            f"SELECT id, to_char(start_at, '{TS}'), to_char(end_at, '{TS}'), speakers, text, file "
-            "FROM passages WHERE id = ANY(%s) AND owner = %s", ([i for i, _ in fused], owner.get()))}
+            f"""WITH q AS (SELECT replace(websearch_to_tsquery('french', %(q)s)::text, ' & ', ' | ')::tsquery AS any_word),
+                     by_meaning AS (SELECT id FROM passages WHERE {PASSAGE_FILTER}
+                                    ORDER BY embedding <=> %(vec)s::vector LIMIT %(n)s),
+                     by_words AS (SELECT id FROM passages, q WHERE tsv @@ any_word AND {PASSAGE_FILTER}
+                                  ORDER BY ts_rank_cd(tsv, any_word) DESC, id LIMIT %(n)s)
+                SELECT id, 1 - (embedding <=> %(vec)s::vector), ts_rank_cd(tsv, any_word),
+                       to_char(start_at, '{TS}'), to_char(end_at, '{TS}'), speakers, text, file
+                FROM passages, q WHERE owner = %(owner)s
+                  AND id IN (SELECT id FROM by_meaning UNION SELECT id FROM by_words)""", params)}
+    fused = fuse([(i, r[0], r[1]) for i, r in rows.items()])[:limit]
     return {"passages": [
-        {"start": rows[i][0], "end": rows[i][1], "speakers": rows[i][2], "text": rows[i][3],
-         "file": rows[i][4], "score": round(score, 4)} for i, score in fused]}
+        {"start": rows[i][2], "end": rows[i][3], "speakers": rows[i][4], "text": rows[i][5],
+         "file": rows[i][6], "score": round(score, 4)} for i, score in fused]}
 
 
 @mcp.tool()

@@ -17,7 +17,7 @@ Phone (app/ or any recording app with WebDAV upload)
 webdav       Apache mod_dav → data/inbox/ (a cut upload leaves nothing, locks survive restarts)
 transcriber  faster-whisper large-v3-turbo + pyannote (who speaks), CPU → data/transcripts/*.json|txt
 db           PostgreSQL 17 + pgvector
-rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
+rag          BGE-M3 embeddings + hybrid search (vectors + full text, scores added)
              served to Claude Code as an MCP server on 127.0.0.1:8091 (Bearer token)
 ```
 
