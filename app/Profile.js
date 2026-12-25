@@ -106,7 +106,7 @@ export default function Profile({ pairing, ai, onClose, onPair, onAi }) {
                   <>
                     <View style={s.row}>
                       <Text style={[s.text, s.flex]}>Supprimer après transcription</Text>
-                      <Switch value={deleting} onValueChange={onDelete} trackColor={{ true: C.accent }} thumbColor="#fff" accessibilityLabel="Supprimer les audios après transcription" />
+                      <Switch value={deleting} onValueChange={onDelete} trackColor={{ true: C.accent, false: C.box }} thumbColor="#fff" accessibilityLabel="Supprimer les audios après transcription" />
                     </View>
                     <Text style={s.muted}>{deleting
                       ? 'Chaque audio est supprimé du PC 24 h après sa transcription. Coche ceux que tu veux garder. Le texte reste.'

@@ -130,6 +130,61 @@ export function speakerName(who, me) {
 
 export const taskKey = (project, task) => `${project.id}|${task.what}`;
 
+// Days from now to a date: negative when it is past, null when it is not a real date.
+export function daysTo(iso, now = new Date()) {
+  const [, y, m, d] = (/^(\d{4})-(\d\d)-(\d\d)$/.exec(iso) ?? []).map(Number);
+  const at = new Date(Date.UTC(y, m - 1, d));
+  if (at.getUTCDate() !== d) return null;
+  return Math.round((at - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5);
+}
+
+// A due date in words: "Demain", "Mardi 29 déc.", "En retard de 2 jours".
+export function dueLabel(iso, now = new Date()) {
+  const days = daysTo(iso, now);
+  if (days < 0) return `En retard de ${-days} jour${days < -1 ? 's' : ''}`;
+  return ['Aujourd’hui', 'Demain'][days] ?? dayLabel(iso, now);
+}
+
+// The tasks `shown` keeps, by urgency: [{ title, items: [{ t, p, days }] }], empty sections left out. A task
+// without a real date, as in all older dashboards, is in "Sans date", in the order of the projects.
+export function agenda(projects, shown, now = new Date()) {
+  const sections = ['En retard', 'Aujourd’hui', 'Cette semaine', 'Plus tard', 'Sans date'].map((title) => ({ title, items: [] }));
+  const sunday = (7 - now.getDay()) % 7;
+  for (const p of projects) {
+    for (const t of p.mine) {
+      if (!shown(p, t)) continue;
+      const days = daysTo(t.due_on, now);
+      sections[days === null ? 4 : days < 0 ? 0 : days === 0 ? 1 : days <= sunday ? 2 : 3].items.push({ t, p, days });
+    }
+  }
+  sections.forEach((x) => x.items.sort((a, b) => a.days - b.days));
+  return sections.filter((x) => x.items.length);
+}
+
+// --- "Du nouveau": what the board holds that it did not when the person last said "Tout est vu".
+// Compared by text, like the ticks: ids come late in older boards, and start again after an erasure.
+const entry = (p, x, kind, text) => ({ p, x, kind, text, mark: `${p.id}|${kind.split(' ')[0]}|${text}` });
+const entries = (p) => [
+  ...p.mine.map((x) => entry(p, x, 'À faire', x.what)),
+  ...p.theirs.map((x) => entry(p, x, `Attendu de ${x.from}`, x.what)),
+  ...p.decisions.map((x) => entry(p, x, x.lean ? 'Pas encore tranché' : 'Décision', x.text)),
+];
+
+export const snapshot = (board) => ({
+  entries: board.projects.flatMap(entries).map(({ mark }) => mark),
+  blocked: board.projects.filter((p) => p.health === 'off').map((p) => p.id),
+});
+
+// [{ p, x, kind, text, mark }], blocked projects first. Nothing without a snapshot: at the first launch all would be new.
+export function news(board, seen) {
+  if (!seen) return [];
+  const old = new Set(seen.entries), blocked = new Set(seen.blocked);
+  return [
+    ...board.projects.filter((p) => p.health === 'off' && !blocked.has(p.id)).map((p) => entry(p, {}, 'Bloqué', p.blocker || p.state)),
+    ...board.projects.flatMap(entries).filter(({ mark }) => !old.has(mark)),
+  ];
+}
+
 // Case and accents ignored; every word must be found somewhere in the project.
 const plain = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 export function matches(project, query) {
