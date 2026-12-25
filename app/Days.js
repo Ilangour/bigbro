@@ -3,12 +3,13 @@
 // in the phone's cache, which the system does not back up.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { File, Paths } from 'expo-file-system';
+import { File } from 'expo-file-system';
+import { cacheDir } from './account';
 import { basicAuth, dayLabel, excerpt, speakerName, spoken } from './logic';
 import { C } from './theme';
 
-const cached = (path) => new File(Paths.cache, `api-${path.replace(/[^a-z0-9-]/g, '_')}.json`);
-const readCache = (path) => { try { const f = cached(path); return f.exists ? JSON.parse(f.textSync()) : null; } catch { return null; } };
+const cached = (pairing, path) => new File(cacheDir(pairing), `api-${path.replace(/[^a-z0-9-]/g, '_')}.json`);
+const readCache = (pairing, path) => { try { const f = cached(pairing, path); return f.exists ? JSON.parse(f.textSync()) : null; } catch { return null; } };
 
 export async function ask(pairing, path, { keep = true } = {}) {
   // The address of a guest ends with their folder: /api is at the top.
@@ -20,7 +21,7 @@ export async function ask(pairing, path, { keep = true } = {}) {
     if (!r.ok) throw new Error(r.status === 401 ? 'Identifiant refusé : relie à nouveau ton PC.' : r.status === 404 ? 'Le PC doit être mis à jour pour montrer les textes.' : `Le PC ne répond pas correctement (${r.status}).`);
     const text = await r.text();
     const d = JSON.parse(text);
-    if (keep) cached(path).writeSync(text);
+    if (keep) cached(pairing, path).writeSync(text);
     return d;
   } catch (e) {
     throw /PC/.test(e.message) ? e : new Error('PC injoignable. Vérifie que Tailscale est actif.');
@@ -30,11 +31,12 @@ export async function ask(pairing, path, { keep = true } = {}) {
 }
 
 // { data, error, loading, load }: the copy on the phone first, then the PC's answer.
+// The caller is mounted again when the account changes (key in App.js).
 export function useApi(pairing, path) {
-  const [state, setState] = useState(() => ({ path, data: readCache(path), error: null, loading: true }));
+  const [state, setState] = useState(() => ({ path, data: readCache(pairing, path), error: null, loading: true }));
   const load = useCallback(async () => {
     if (!pairing) return;
-    setState((s) => ({ path, data: s.path === path ? s.data : readCache(path), error: null, loading: true }));
+    setState((s) => ({ path, data: s.path === path ? s.data : readCache(pairing, path), error: null, loading: true }));
     try {
       const data = await ask(pairing, path);
       setState({ path, data, error: null, loading: false });

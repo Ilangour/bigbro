@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt, looksLikeKey } from './logic.js';
+import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt, looksLikeKey, accountId, accountName, deletedOn, partsToErase } from './logic.js';
 
 test('names match what the transcriber parses', () => {
   const prefix = recordingPrefix(new Date(2026, 11, 2, 9, 5, 7));
@@ -90,4 +90,34 @@ test('search: the excerpt starts where the word is', () => {
 test('an API key is recognised before it is sent', () => {
   assert.ok(looksLikeKey(` sk-ant-${'x'.repeat(40)}\n`));
   assert.ok(!looksLikeKey('sk-ant-') && !looksLikeKey('hello') && !looksLikeKey(`sk-ant-${'x'.repeat(30)} rm`));
+});
+
+test('accounts: never the same folder, and a name the person recognises', () => {
+  const at = (url, user) => ({ url, user, password: 'x' });
+  const owner = at('http://pc.tail1.ts.net:8090/', 'bigbro'), guest = at('http://pc.tail1.ts.net:8090/loic/', 'loic');
+  const all = [owner, guest, at('http://pc2.tail1.ts.net:8090/loic/', 'loic'), at('http://pc.tail1.ts.net:8090/a_b/', 'a_b'), at('http://pc.tail1.ts.net:8090/a-b/', 'a-b')];
+  assert.equal(new Set(all.map(accountId)).size, all.length);
+  assert.ok(all.every((p) => /^[\w.-]+$/.test(accountId(p))));
+  assert.equal(accountId({ ...guest, password: 'new' }), accountId(guest)); // a new password is the same account
+  assert.deepEqual([owner, guest, at('http://100.1.2.3:8090/', 'bigbro')].map(accountName),
+    ['Propriétaire du PC, sur pc', 'Loic, sur pc', 'Propriétaire du PC, sur 100.1.2.3']);
+});
+
+test('audio: when it is deleted, and what is not', () => {
+  const now = Date.UTC(2026, 11, 25, 12), h = 36e5, choice = { audio: 'delete', since: null, keep: ['k'] };
+  const audio = { name: 'a', transcribed: now - 2 * h };
+  assert.equal(deletedOn(audio, choice, now), 'dans 22 h');
+  assert.equal(deletedOn({ ...audio, transcribed: now - 30 * h }, choice, now), 'd’un moment à l’autre');
+  assert.equal(deletedOn({ ...audio, name: 'k' }, choice, now), null);
+  assert.equal(deletedOn({ ...audio, transcribed: null }, choice, now), null);
+  assert.equal(deletedOn(audio, { ...choice, audio: 'keep' }, now), null);
+  assert.equal(deletedOn(audio, { ...choice, since: new Date(now - h).toISOString() }, now), null);
+});
+
+test('erase the last 15 minutes: every part that holds some of them', () => {
+  const m = 60_000, part = (name, a, b) => ({ name, startMs: a * m, endMs: b * m });
+  const parts = [part('1', 0, 15), part('2', 15, 30), part('3', 30, 34)];
+  assert.deepEqual(partsToErase(parts, 34 * m), { names: ['2', '3'], from: 15 * m });
+  assert.deepEqual(partsToErase(parts, 45 * m), { names: ['3'], from: 30 * m }); // part 2 ended exactly 15 min ago
+  assert.deepEqual(partsToErase(parts, 60 * m), { names: [], from: null });
 });

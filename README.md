@@ -36,6 +36,11 @@ rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
   shows the dashboard (projects, to-dos, activity, people) from `dashboard.json` in the upload folder.
   Its Days tab gives the full text of each day and a search, asked to the rag service through the same
   address and login (`/api/`, see `rag/app_api.py`): each user only reads their own transcripts.
+  Each account paired on a phone has its own queue and copies there (`app/account.js`): nothing recorded with
+  one can be sent to another. In Profile, each person chooses to keep the audio or to have it deleted 24 h after
+  it is transcribed, except what they tick; "erase the last 15 minutes" removes audio and text, on the phone and
+  on the PC. `transcriber.py` applies both (nothing is ever deleted without such a choice), and `backup.sh` takes
+  the same recordings out of the backups at its next run.
 - **dashboard/**: keeps that file up to date as transcripts arrive, with Claude (optional, see below).
 - **infra/compose/**: the `compose.yml` for the four services and the install scripts.
 

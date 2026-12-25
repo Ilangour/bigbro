@@ -191,6 +191,33 @@ def read(path):
     return start, start + timedelta(seconds=d["audio_seconds"]), "\n".join(lines)
 
 
+def undo_erased(home, board, seen, erased):
+    """Recordings erased from the app must leave the dashboard: goes back to the version before the first
+    batch that held one; the other transcripts since then are processed again. Returns the board, or None
+    if there is nothing to undo."""
+    file = home / "batches.json"
+    batches = json.loads(file.read_text()) if file.exists() else []
+    first = next((i for i, b in enumerate(batches) if erased & set(b["files"])), None)
+    if first is None:
+        return None
+    before = batches[first]["before"]
+    if before and not (home / "history" / before).exists():
+        raise SystemExit(f"Cannot take erased recordings out of the dashboard: {before} is gone")
+    old = json.loads((home / "history" / before).read_text()) if before else {"updated": "", "projects": []}
+    if "ai" in board:
+        old["ai"] = board["ai"]
+    for b in batches[first:]:
+        seen -= set(b["files"])
+    for b in batches[first + 1:]:  # these versions hold what was erased
+        if b["before"]:
+            (home / "history" / b["before"]).unlink(missing_ok=True)
+    (home / "tail.json").unlink(missing_ok=True)
+    save(home / "dashboard.json", old)
+    save(home / "processed.json", sorted(seen))
+    save(file, batches[:first])  # last: a crash before this starts again
+    return old
+
+
 class Refused(Exception):
     """The AI account of this user does not work: they have to act, trying again will not help."""
 
@@ -272,6 +299,14 @@ def main():
     own = DATA / "inbox" / args.owner
     public = (own if own.is_dir() else DATA / "inbox") / "dashboard.json"
 
+    erased_file = DATA / "erased" / f"{args.owner}.txt"  # written by the transcriber
+    if erased_file.exists():
+        erased = {f"{Path(n).stem}.json" for n in erased_file.read_text().splitlines()}
+        if (old := undo_erased(home, board, seen, erased)) is not None:
+            board = old
+            save(public, board)
+            print("Erased recordings taken out of the dashboard", flush=True)
+
     now = datetime.now().timestamp()
     files = [f for f in (DATA / "transcripts" / args.owner).glob("*.json") if f.name not in seen and now - f.stat().st_mtime > 5]
     if args.skip_all:
@@ -321,11 +356,15 @@ def main():
             tell("refused")
             raise SystemExit(f"AI account refused: {e}")
         board["ai"] = "ok"
+        before = None
         if board_file.exists():
-            shutil.copy2(board_file, home / "history" / f"{datetime.now():%Y-%m-%d_%H-%M-%S}.json")
+            before = f"{datetime.now():%Y-%m-%d_%H-%M-%S}.json"
+            shutil.copy2(board_file, home / "history" / before)
             for old in sorted((home / "history").glob("*.json"))[:-KEEP]:
                 old.unlink()
         refused = apply(board, change, text, max(f"{last:%Y-%m-%d}", f"{first:%Y-%m-%d}"))
+        log = home / "batches.json"  # for undo_erased; written before the board, so none is ever missed
+        save(log, ((json.loads(log.read_text()) if log.exists() else []) + [{"before": before, "files": [f.name for *_, f in batch]}])[-KEEP:])
         board["updated"] = max(board["updated"], f"{last:%Y-%m-%dT%H:%M}")
         save(board_file, board)
         save(public, board)

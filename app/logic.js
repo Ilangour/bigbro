@@ -41,6 +41,31 @@ export function pcState(status) {
   return { error: true, text: `Le PC répond, mais avec une erreur (${status}).` };
 }
 
+// One account = one address and one login. Used as a folder name: two accounts never share one.
+export const accountId = (p) => `${p.user}@${p.url}`.replace(/[^a-zA-Z0-9.-]/g, (c) => `_${c.codePointAt(0).toString(16)}_`);
+
+// How the person recognises it: "Loic, sur eupadev-lab". pair.sh gives a guest an address that ends with their folder.
+export function accountName(p) {
+  const [, host, path] = /^https?:\/\/([^/:]+)[^/]*\/(.*)$/.exec(p.url);
+  const who = path.replace(/\/$/, '');
+  return `${who ? who[0].toUpperCase() + who.slice(1) : 'Propriétaire du PC'}, sur ${/^[\d.]+$/.test(host) ? host : host.split('.')[0]}`;
+}
+
+// When the PC deletes this audio (same rule as expire() in transcriber.py): "dans 5 h"; null if it does not.
+export function deletedOn(audio, { audio: choice, since, keep }, now = Date.now()) {
+  if (choice !== 'delete' || !audio.transcribed || keep.includes(audio.name) || (since && audio.transcribed < Date.parse(since))) return null;
+  const hours = Math.ceil((audio.transcribed - now) / 36e5) + 24;
+  return hours > 0 ? `dans ${hours} h` : 'd’un moment à l’autre';
+}
+
+export const ERASE_MS = 15 * 60 * 1000;
+// "Effacer les 15 dernières minutes": every part that holds some of them. Parts are erased whole, so it may
+// go back further: `from` is what the person is told. parts: [{ name, startMs, endMs }]
+export function partsToErase(parts, nowMs) {
+  const hit = parts.filter((p) => p.endMs > nowMs - ERASE_MS);
+  return { names: hit.map((p) => p.name), from: hit.length ? Math.min(...hit.map((p) => p.startMs)) : null };
+}
+
 export const looksLikeKey = (key) => /^sk-ant-[A-Za-z0-9_-]{20,300}$/.test(key.trim());
 
 export const uploadUrl = (base, name) => base + encodeURIComponent(name);

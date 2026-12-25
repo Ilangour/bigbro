@@ -72,4 +72,23 @@ assert (dashboard.SECRETS / "anthropic-mia").stat().st_mode & 0o777 == 0o600
 assert take_key("mia", box) and account_of("mia") is None
 (dashboard.SECRETS / "claude-mia").mkdir()
 assert account_of("mia") == {"CLAUDE_CONFIG_DIR": str(dashboard.SECRETS / "claude-mia")}
+
+# Erased from the app: back to the version before it; what came later is processed again
+import json
+home = Path(tempfile.mkdtemp())
+(home / "history").mkdir()
+put = lambda name, value: (home / name).write_text(json.dumps(value))
+put("history/a.json", {"updated": "1", "projects": [], "next_id": 1})
+put("history/b.json", {"updated": "2", "projects": ["secret"]})
+put("history/c.json", {"updated": "3", "projects": ["secret"]})
+put("batches.json", [{"before": "a.json", "files": ["1.json"]}, {"before": "b.json", "files": ["2.json", "3.json"]}, {"before": "c.json", "files": ["4.json"]}])
+put("tail.json", {})
+seen = {"0.json", "1.json", "2.json", "3.json", "4.json"}
+assert dashboard.undo_erased(home, {}, seen, {"9.json"}) is None and len(seen) == 5
+put("history/b.json", {"updated": "2", "projects": ["before"]})
+old = dashboard.undo_erased(home, {"ai": "ok"}, seen, {"3.json"})
+assert old == {"updated": "2", "projects": ["before"], "ai": "ok"} and seen == {"0.json", "1.json"}
+assert not (home / "history/c.json").exists() and not (home / "tail.json").exists()
+assert json.loads((home / "batches.json").read_text()) == [{"before": "a.json", "files": ["1.json"]}]
+assert dashboard.undo_erased(home, old, seen, {"3.json"}) is None  # once is enough
 print("OK")

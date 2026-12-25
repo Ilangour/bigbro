@@ -5,14 +5,16 @@ import {
   AudioQuality, IOSOutputFormat, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder,
 } from 'expo-audio';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { Directory, File, Paths } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
+import { adopt, dropSharedCopies, eraseDir, partsIn, queueDir } from './account';
 import {
-  basicAuth, msUntilPartEnd, parsePairing, partName, recordingPrefix, sendAll, uploadUrl,
+  accountId, accountName, basicAuth, msUntilPartEnd, parsePairing, PART_S, partName, partsToErase, recordingPrefix, sendAll, uploadUrl,
 } from './logic';
 import Dashboard, { useDashboard } from './Dashboard';
-import Guide, { checkPc } from './Guide';
-import Ai, { AI_STATE } from './Ai';
+import Guide from './Guide';
+import Ai from './Ai';
+import Profile from './Profile';
 import { BOTTOM, C, TOP } from './theme';
 
 // Speech for Whisper: mono, 16 kHz (what the transcriber decodes to anyway), AAC in .m4a.
@@ -22,13 +24,15 @@ const OPTIONS = {
   ios: { outputFormat: IOSOutputFormat.MPEG4AAC, audioQuality: AudioQuality.HIGH },
   web: { mimeType: 'audio/webm', bitsPerSecond: 32000 },
 };
-// Finished parts wait here until the PC confirms it has them; a file here = not sent yet.
-const QUEUE = new Directory(Paths.document, 'queue');
 const RETRY_MS = 2 * 60 * 1000;
 const WATCH_MS = 5000;
 
-const queued = () => (QUEUE.exists ? QUEUE.list() : [])
-  .filter((f) => f instanceof File && f.name.endsWith('.m4a')).map((f) => f.name).sort();
+// Finished parts wait in the queue of their account until the PC confirms it has them; a file there = not sent yet.
+const queued = (p) => partsIn(queueDir(p));
+
+const accountKey = (p) => (p ? accountId(p) : null);
+// Once per phone: the person was told to warn the people around them.
+const WARNED = new File(Paths.document, 'warned.txt');
 
 const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 
@@ -39,6 +43,7 @@ export default function App() {
   const [pairing, setPairing] = useState(null);
   const [scanning, setScanning] = useState(false);
   const [ai, setAi] = useState(false); // "Mon IA" is open
+  const [profile, setProfile] = useState(false);
   const [guide, setGuide] = useState(false); // first launch, or "Relier un PC"
   const [recording, setRecording] = useState(null); // { prefix, startMs, part }
   const [waiting, setWaiting] = useState([]);
@@ -56,29 +61,40 @@ export default function App() {
   const pairingRef = useRef(null);
   const authRefused = useRef(false);
   const uploading = useRef(false);
+  const again = useRef(false); // upload() was called while it was running
+  const recent = useRef([]); // parts finished lately, for eraseRecent: { name, queue, account, startMs, endMs }
   const partStartedMs = useRef(0);
   const endExpected = useRef(false); // the recorder stops itself at the end of each part
   const chain = useRef(Promise.resolve()); // recorder operations, one at a time
 
   const serial = (fn) => (chain.current = chain.current.then(fn, fn));
-  const refresh = () => { setWaiting(queued()); setRecording(rec.current && { ...rec.current }); };
+  const refresh = () => { setWaiting(queued(pairingRef.current)); setRecording(rec.current && { ...rec.current }); };
 
   const upload = useCallback(async () => {
     const p = pairingRef.current;
-    if (uploading.current || !p || authRefused.current) return;
-    const names = queued();
-    if (!names.length) return;
+    if (uploading.current) { again.current = true; return; }
+    if (!p || authRefused.current) return;
+    const queue = queueDir(p), names = queued(p);
+    const erasures = eraseDir(p).list();
+    if (!names.length && !erasures.length) return;
     uploading.current = true;
-    setSending(true);
+    setSending(names.length > 0);
     try {
       const auth = basicAuth(p.user, p.password);
-      const r = await sendAll(names, async (name) => (await new File(QUEUE, name).upload(uploadUrl(p.url, name), {
+      for (const f of erasures) {
+        try {
+          const r = await f.upload(uploadUrl(p.url, f.name), { httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'application/json' });
+          if (r.status === 201 || r.status === 204) f.delete();
+        } catch { break; } // PC unreachable: at the next try
+      }
+      const r = await sendAll(names, async (name) => (await new File(queue, name).upload(uploadUrl(p.url, name), {
         httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'audio/mp4',
         // iOS delays 'background' transfers started while the screen is locked (Wi-Fi, charger…). While
         // recording, the app is awake: send now. After Stop, let the system finish without the app.
         sessionType: rec.current ? 'foreground' : 'background',
       })).status);
-      r.sent.forEach((name) => new File(QUEUE, name).delete());
+      r.sent.map((name) => new File(queue, name)).forEach((f) => f.exists && f.delete()); // may have been erased meanwhile
+      if (pairingRef.current !== p) return; // the account changed meanwhile: this is not its list
       setSent((s) => [...r.sent.reverse(), ...s].slice(0, 30));
       setErrors(r.failed);
       authRefused.current = r.stopped;
@@ -86,14 +102,22 @@ export default function App() {
       uploading.current = false;
       setSending(false);
       refresh();
+      if (again.current || pairingRef.current !== p) { again.current = false; upload(); }
     }
   }, []);
+
+  // When the current part began, and now.
+  const partNow = () => ({ startMs: rec.current.startMs + (rec.current.part - 1) * PART_S * 1000, endMs: Date.now() });
+  const mine = () => recent.current.filter((x) => x.account === accountKey(pairingRef.current));
 
   // Puts the finished part in the queue.
   const savePart = async (uri) => {
     const r = rec.current;
     const f = uri && new File(uri);
-    if (r && f?.exists && f.size > 0) await f.move(new File(QUEUE, partName(r.prefix, r.part)));
+    if (!r || !f?.exists || !f.size) return;
+    const name = partName(r.prefix, r.part);
+    await f.move(new File(r.queue, name));
+    recent.current = [...recent.current, { ...partNow(), name, queue: r.queue, account: r.account }].slice(-10);
   };
 
   // Stops the current part early (Arrêter, interruption) and queues it.
@@ -116,7 +140,7 @@ export default function App() {
   // New recording = new start time and part 1: the transcriber dates parts from that time.
   const startRecording = async () => {
     const start = new Date();
-    rec.current = { prefix: recordingPrefix(start), startMs: start.getTime(), part: 1 };
+    rec.current = { prefix: recordingPrefix(start), startMs: start.getTime(), part: 1, queue: queueDir(pairingRef.current), account: accountKey(pairingRef.current) };
     await startPart();
     setNotice(null);
     refresh();
@@ -141,7 +165,45 @@ export default function App() {
     });
   };
 
-  const onRecordPress = () => serial(async () => {
+  // Erases what was just recorded, here and on the PC, and goes on recording if it was.
+  const eraseRecent = () => serial(async () => {
+    const recording = !!rec.current;
+    const { names } = partsToErase(mine(), Date.now());
+    if (recording) {
+      endExpected.current = false;
+      try { await recorder.stop(); } catch { /* already stopped */ }
+      const f = recorder.uri && new File(recorder.uri);
+      if (f?.exists) f.delete();
+      rec.current = null;
+    }
+    recent.current.filter((x) => names.includes(x.name)).map((x) => new File(x.queue, x.name)).forEach((f) => f.exists && f.delete());
+    recent.current = recent.current.filter((x) => !names.includes(x.name));
+    // Even for a part not sent yet: its upload may be under way.
+    if (names.length && pairingRef.current) new File(eraseDir(pairingRef.current), `erase-${Date.now()}.json`).writeSync(JSON.stringify({ names }));
+    setSent((x) => x.filter((n) => !names.includes(n)));
+    if (recording) await startRecording();
+    refresh();
+    setNotice(recording ? 'Effacé. L’enregistrement continue.' : 'Effacé.');
+    upload();
+  }).catch((e) => { rec.current = null; refresh(); setNotice(`Erreur : ${e?.message ?? e}`); });
+
+  const onErasePress = () => {
+    const { from } = partsToErase([...mine(), ...(rec.current ? [partNow()] : [])], Date.now());
+    if (from === null) return;
+    const at = new Date(from);
+    Alert.alert('Effacer les 15 dernières minutes ?',
+      `Tout ce qui a été enregistré depuis ${at.getHours()} h ${String(at.getMinutes()).padStart(2, '0')} est effacé, son et texte, ici et sur le PC. On ne peut pas revenir en arrière.`,
+      [{ text: 'Annuler', style: 'cancel' }, { text: 'Effacer', style: 'destructive', onPress: eraseRecent }]);
+  };
+
+  const onRecordPress = () => {
+    if (rec.current || WARNED.exists) { toggleRecording(); return; }
+    Alert.alert('Préviens les gens autour de toi',
+      'En France, enregistrer des paroles privées sans l’accord de la personne est interdit, même pour un usage personnel. Dis que tu enregistres, et arrête si quelqu’un refuse.',
+      [{ text: 'Annuler', style: 'cancel' }, { text: 'J’ai compris', onPress: () => { WARNED.writeSync('1'); toggleRecording(); } }]);
+  };
+
+  const toggleRecording = () => serial(async () => {
     if (rec.current) {
       await finishPart();
       rec.current = null;
@@ -184,12 +246,14 @@ export default function App() {
   });
 
   useEffect(() => {
-    if (!QUEUE.exists) QUEUE.create();
     refresh();
-    SecureStore.getItemAsync('pairing').then((v) => {
+    const ready = SecureStore.getItemAsync('pairing').then((v) => {
       if (!v) { setGuide(true); return; }
       pairingRef.current = JSON.parse(v);
+      dropSharedCopies();
+      adopt(pairingRef.current);
       setPairing(pairingRef.current);
+      refresh();
       upload();
     });
     const retry = setInterval(upload, RETRY_MS);
@@ -201,18 +265,42 @@ export default function App() {
       if (!url?.startsWith('bigbro://pair')) return;
       try { onPaired(parsePairing(url)); } catch (e) { Alert.alert('QR code', e.message); }
     };
-    Linking.getInitialURL().then(onLink);
+    ready.then(() => Linking.getInitialURL()).then(onLink); // once the current account is known
     const linkSub = Linking.addEventListener('url', ({ url }) => onLink(url));
     return () => { clearInterval(retry); clearInterval(watcher); clearInterval(tick); sub.remove(); linkSub.remove(); };
   }, []);
 
-  const onPaired = async (p) => {
+  // A scanned code, or a link opened on the phone. Never changes the account without a clear yes.
+  const onPaired = (p) => {
+    const old = pairingRef.current;
+    setScanning(false);
+    if (old && accountId(old) === accountId(p)) { usePairing(p); return; } // same account, new code
+    if (rec.current) {
+      Alert.alert('Enregistrement en cours', 'Arrête-le avant de changer de compte.');
+      return;
+    }
+    const left = old ? queued(old).length : 0;
+    Alert.alert(`Compte : ${accountName(p)}`, [
+      old && `Ce téléphone est relié à : ${accountName(old)}.`,
+      'Tout ce que tu enregistres ira dans ce compte. Vérifie que c’est bien le tien.',
+      left > 0 && `${left} partie(s) en attente restent dans l’ancien compte. Elles partiront quand tu le relieras à nouveau.`,
+    ].filter(Boolean).join('\n\n'), [
+      { text: 'Annuler', style: 'cancel' },
+      { text: old ? 'Changer de compte' : 'C’est le mien', onPress: () => usePairing(p) },
+    ]);
+  };
+
+  const usePairing = async (p) => {
+    if (rec.current && accountId(p) !== (pairingRef.current && accountId(pairingRef.current))) return; // started meanwhile
+    const same = pairingRef.current && accountId(p) === accountId(pairingRef.current);
     await SecureStore.setItemAsync('pairing', JSON.stringify(p));
     pairingRef.current = p;
     authRefused.current = false;
+    adopt(p);
     setPairing(p);
-    setScanning(false);
+    if (!same) { setSent([]); setTrail([]); setAi(false); }
     setErrors({});
+    refresh();
     upload();
   };
 
@@ -220,15 +308,20 @@ export default function App() {
   if (guide) return <Guide pairing={pairing} onScan={() => setScanning(true)} onClose={() => setGuide(false)} />;
 
   if (ai && pairing) return <Ai pairing={pairing} state={store.data?.ai} onClose={() => { setAi(false); store.load(true); }} onSent={() => store.load(true)} />;
+  if (profile) return <Profile pairing={pairing} ai={store.data?.ai} onClose={() => setProfile(false)} onPair={() => setGuide(true)} onAi={() => setAi(true)} />;
 
   const elapsed = recording && mmss(now - recording.startMs);
+  const erasable = recording || partsToErase(mine(), now).names.length > 0;
   const go = (t) => { setTab(t); setTrail([]); };
   return (
     <View style={s.screen}>
       <StatusBar style="light" />
       {tab === 'record' ? (
         <ScrollView style={s.flex} contentContainerStyle={s.content}>
-          <Text style={s.title} accessibilityRole="header">Enregistrer</Text>
+          <View style={s.head}>
+            <Text style={[s.title, s.flex]} accessibilityRole="header">Enregistrer</Text>
+            <Pressable onPress={() => setProfile(true)} style={s.link} accessibilityRole="button"><Text style={s.linkText}>Profil</Text></Pressable>
+          </View>
           <View style={s.recorder}>
             <Text style={[s.clock, !recording && s.clockOff]}>{elapsed ?? '0:00'}</Text>
             <Pressable onPress={onRecordPress} style={({ pressed }) => [s.ring, pressed && s.pressed]}
@@ -239,6 +332,11 @@ export default function App() {
               ? `Partie ${recording.part} en cours. Tu peux verrouiller l'écran.`
               : "Envoyé à ton PC toutes les 15 minutes, même écran verrouillé."}</Text>
           </View>
+          {erasable && (
+            <Pressable onPress={onErasePress} style={[s.link, s.center]} accessibilityRole="button">
+              <Text style={s.linkText}>Effacer les 15 dernières minutes</Text>
+            </Pressable>
+          )}
           {notice && <Text style={s.notice}>{notice}</Text>}
 
           <Text style={s.section}>Envois</Text>
@@ -252,25 +350,9 @@ export default function App() {
           {sent.map((n) => (
             <View key={n} style={s.row}><Text style={[s.rowText, s.flex]}>{partLabel(n)}</Text><Text style={s.ok}>Reçu</Text></View>
           ))}
-
-          <Text style={s.section}>Ton PC</Text>
-          <PcState pairing={pairing} />
-          <Pressable onPress={() => setGuide(true)} style={s.link} accessibilityRole="button">
-            <Text style={s.linkText}>{pairing ? 'Relier un autre PC' : 'Relier un PC'}</Text>
-          </Pressable>
-
-          {pairing && (
-            <>
-              <Text style={s.section}>Mon IA</Text>
-              <Text style={store.data?.ai === 'refused' ? s.notice : s.muted}>{AI_STATE[store.data?.ai] ?? 'Elle remplit ton tableau de bord.'}</Text>
-              <Pressable onPress={() => setAi(true)} style={s.link} accessibilityRole="button">
-                <Text style={s.linkText}>{store.data?.ai === 'ok' ? 'Changer d’IA' : 'Brancher mon IA'}</Text>
-              </Pressable>
-            </>
-          )}
         </ScrollView>
       ) : (
-        <Dashboard tab={tab} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} onAi={() => setAi(true)} />
+        <Dashboard key={pairing ? accountId(pairing) : 'none'} tab={tab} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} onAi={() => setAi(true)} />
       )}
       <View style={s.tabs}>
         <Tab label="Projets" on={tab === 'projects'} onPress={() => go('projects')} />
@@ -291,18 +373,6 @@ export default function App() {
 
 // "2026-12-24_10-49-00 1.m4a" -> "10:49, partie 1"
 const partLabel = (n) => `${n.slice(11, 16).replace('-', ':')}, partie ${n.slice(20).replace('.m4a', '')}`;
-
-function PcState({ pairing }) {
-  const [state, setState] = useState(null);
-  const check = () => { setState({ text: 'Vérification…' }); checkPc(pairing).then(setState); };
-  useEffect(() => { if (pairing) check(); }, [pairing]);
-  if (!pairing) return <Text style={s.muted}>Pas encore relié. Tes enregistrements restent sur ce téléphone.</Text>;
-  return (
-    <Pressable onPress={check} accessibilityRole="button" accessibilityHint="Vérifie à nouveau">
-      <Text style={state?.ok ? s.ok : state?.error ? s.notice : s.muted}>{state?.text ?? 'Relié.'}</Text>
-    </Pressable>
-  );
-}
 
 const Tab = ({ label, on, onPress }) => (
   <Pressable onPress={onPress} style={s.tab} accessibilityRole="tab" accessibilityState={{ selected: on }}>
@@ -367,6 +437,8 @@ const s = StyleSheet.create({
   muted: { color: C.dim, fontSize: 15, lineHeight: 21 },
   ok: { color: C.green, fontSize: 15 },
   text: { color: C.text, fontSize: 17, lineHeight: 25 },
+  head: { flexDirection: 'row', alignItems: 'center' },
+  center: { alignSelf: 'center' },
   button: { backgroundColor: C.accent, paddingVertical: 15, borderRadius: 12, alignItems: 'center' },
   buttonText: { color: '#fff', fontSize: 17, fontWeight: '600' },
   link: { paddingVertical: 14 },

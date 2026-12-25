@@ -4,24 +4,28 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState, BackHandler, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { File, Paths } from 'expo-file-system';
-import { basicAuth, dayLabel, matches, peopleOf, shortDate, taskKey, timeline } from './logic';
+import { File } from 'expo-file-system';
+import { accountDir } from './account';
+import { accountId, basicAuth, dayLabel, matches, peopleOf, shortDate, taskKey, timeline } from './logic';
 import { Day, DayHead, Results, SearchBox, useApi } from './Days';
 import { C, HEALTH } from './theme';
 
-const CACHE = new File(Paths.document, 'dashboard.json');
 const LIVE_MS = 60 * 1000; // the PC updates the dashboard as the day goes
-const DONE = new File(Paths.document, 'done.json');
+const boardFile = (p) => new File(accountDir(p), 'dashboard.json');
+const doneFile = (p) => new File(accountDir(p), 'done.json');
 const readJson = (f, fallback) => { try { return f.exists ? JSON.parse(f.textSync()) : fallback; } catch { return fallback; } };
 
 export function useDashboard(pairing) {
-  const [data, setData] = useState(() => readJson(CACHE, null));
-  const [done, setDone] = useState(() => readJson(DONE, {}));
-  const [error, setError] = useState(null);
+  // What is shown carries the account it belongs to: after a change of account, nothing of the previous one
+  // is shown, not even an answer that arrives late.
+  const id = pairing && accountId(pairing);
+  const [state, setState] = useState({ id: null, data: null, done: {}, error: null });
+  const { data, done, error } = state.id === id ? state : { data: null, done: {}, error: null };
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async (quiet) => {
     if (!pairing) return;
+    const set = (x) => setState((s) => (s.id === id ? { ...s, ...x } : s));
     if (quiet !== true) setLoading(true); // no spinner when it refreshes by itself
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 15000);
@@ -34,11 +38,10 @@ export function useDashboard(pairing) {
       if (!r.ok && r.status !== 404) throw new Error(`Le PC a répondu ${r.status}.`);
       const text = r.ok ? await r.text() : '{"updated":"","projects":[]}'; // 404: nothing recorded yet
       const d = JSON.parse(text);
-      CACHE.writeSync(text);
-      setData(d);
-      setError(null);
+      boardFile(pairing).writeSync(text);
+      set({ data: d, error: null });
     } catch (e) {
-      setError(/^(Le PC|Identifiant)/.test(e.message) ? e.message : 'PC injoignable. Vérifie que Tailscale est actif.');
+      set({ error: /^(Le PC|Identifiant)/.test(e.message) ? e.message : 'PC injoignable. Vérifie que Tailscale est actif.' });
     } finally {
       clearTimeout(timer);
       setLoading(false);
@@ -46,6 +49,7 @@ export function useDashboard(pairing) {
   }, [pairing]);
 
   useEffect(() => {
+    if (pairing) setState((s) => (s.id === id ? s : { id, data: readJson(boardFile(pairing), null), done: readJson(doneFile(pairing), {}), error: null }));
     load();
     const sub = AppState.addEventListener('change', (st) => { if (st === 'active') load(); });
     const live = setInterval(() => { if (AppState.currentState === 'active') load(true); }, LIVE_MS);
@@ -53,10 +57,11 @@ export function useDashboard(pairing) {
   }, [load]);
 
   const toggle = (key) => {
+    if (!pairing || state.id !== id) return;
     const next = { ...done };
     if (next[key]) delete next[key]; else next[key] = true;
-    setDone(next);
-    DONE.writeSync(JSON.stringify(next));
+    setState((s) => ({ ...s, done: next }));
+    doneFile(pairing).writeSync(JSON.stringify(next));
   };
   return { data, done, toggle, error, loading, load };
 }

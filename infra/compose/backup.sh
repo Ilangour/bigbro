@@ -36,7 +36,12 @@ case "${1:-backup}" in
     echo "Copy secrets/restic-password to your password manager now."
     ;;
   backup)
-    restic backup --host bigbro --exclude "$DATA/bench" --exclude "$DATA/webdav-locks" "$DATA" "$PWD/secrets"
+    # Audio its owner chose to delete, recordings they erased (written by the transcriber): not saved, and
+    # taken out of the earlier backups too.
+    left_out="$DATA/backup-exclude.txt"
+    [ -s "$left_out" ] || left_out=""
+    restic backup --host bigbro ${left_out:+--exclude-file "$left_out"} --exclude "$DATA/bench" --exclude "$DATA/webdav-locks" "$DATA" "$PWD/secrets"
+    [ -z "$left_out" ] || restic rewrite --host bigbro --forget --exclude-file "$left_out"
     restic forget --host bigbro --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --prune
     restic check
     touch "$DATA/.last-backup"  # read by check.sh

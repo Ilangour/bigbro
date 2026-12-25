@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { BackHandler, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { basicAuth, looksLikeKey } from './logic';
+import { accountName, basicAuth, looksLikeKey } from './logic';
 import { C, TOP } from './theme';
 
 const Button = ({ label, onPress, quiet, off }) => (
@@ -55,6 +55,7 @@ export default function Ai({ pairing, state, onClose, onSent }) {
         <Button quiet label="‹ Retour" onPress={onClose} />
         <Text style={s.title}>Mon IA</Text>
         <Text style={s.text}>Claude lit tes textes et remplit tes projets, tes tâches et tes discussions. Il le fait avec ton compte, pas celui d’un autre.</Text>
+        <Text style={s.muted}>Compte : {accountName(pairing)}</Text>
         {AI_STATE[state] && <Text style={[s.text, state === 'ok' ? s.ok : s.warn]}>{AI_STATE[state]}</Text>}
 
         <Text style={s.heading}>Avec une clé API</Text>

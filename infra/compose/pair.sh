@@ -19,5 +19,5 @@ out=secrets/pairing${owner:+-$owner}.png
 (umask 077; printf 'bigbro://pair?c=%s' "$(encode "$json")" |
   docker run --rm -i alpine:3.22 sh -c 'apk add -q --no-cache libqrencode-tools >&2 && qrencode -t PNG -s 8 -o -' > "$out")
 [ -s "$out" ] || { echo "Could not make the QR code"; exit 1; }
-echo "QR code: $PWD/$out"
+echo "QR code of ${owner:-the owner of this machine}, for their phone only: $PWD/$out"
 { xdg-open "$out" || open "$out" || explorer.exe "$(wslpath -w "$out")"; } >/dev/null 2>&1 || echo "Open this image to scan it."

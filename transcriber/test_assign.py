@@ -107,3 +107,51 @@ with tempfile.TemporaryDirectory() as d:
     t.move_to_owner_folders()  # nothing left to move: unchanged
     assert (d / "voices/ilan/ilan/1.m4a").exists() and not (d / "voices/ilan/ilan/ilan").exists()
 print("ok owners")
+
+# Choices made in the app: audio deleted 24 h after its transcript, unless ticked; erasing on request
+import json
+import transcriber as T
+with tempfile.TemporaryDirectory() as d:
+    d = Path(d)
+    T.DATA, T.INBOX, T.OUT, T.DONE, T.FAILED, T.DEFAULT_OWNER = d, d / "inbox", d / "transcripts", d / "done", d / "failed", "ilan"
+    now = 1_800_000_000
+    def recording(owner, name, hours, text=True):
+        for top in (T.DONE, T.OUT, T.FAILED):
+            (top / owner).mkdir(parents=True, exist_ok=True)
+        (T.DONE / owner / name).write_bytes(b"x")
+        j = T.OUT / owner / f"{Path(name).stem}.json"
+        if text:
+            j.write_text(json.dumps({"segments": [], "started_at": "2026-12-25T10:00:00", "audio_seconds": 900}))
+            j.with_suffix(".txt").write_text("x")
+            os.utime(j, (now - hours * 3600,) * 2)
+    name = "2026-12-25_10-00-00 {}.m4a".format
+    (T.INBOX / "loic").mkdir(parents=True)
+    for owner in ("ilan", "loic"):
+        for i, hours in enumerate((100, 30, 30, 2), 1):
+            recording(owner, name(i), hours)
+        recording(owner, name(5), 30, text=False)
+    left = lambda owner: [int(p.stem[-1]) for p in sorted((T.DONE / owner).iterdir())]
+    assert T.expire("ilan", now) == [] and left("ilan") == [1, 2, 3, 4, 5]  # no settings: nothing deleted
+    for bad in ("", "[]", '{"audio":"delete","since":"soon"}', '{"audio":"delete","keep":3}'):
+        (T.INBOX / "settings.json").write_text(bad)
+        assert T.expire("ilan", now) == [] and left("ilan") == [1, 2, 3, 4, 5], bad
+    since = datetime.fromtimestamp(now - 50 * 3600).astimezone().isoformat()
+    (T.INBOX / "settings.json").write_text(json.dumps({"audio": "delete", "since": since, "keep": [name(3)]}))
+    assert sorted(T.expire("ilan", now)) == [name(2), name(4)]  # 2 deleted, 4 leaving: neither goes to the backup
+    assert left("ilan") == [1, 3, 4, 5]  # 1 older than the choice, 3 ticked, 4 too recent, 5 has no text
+    assert left("loic") == [1, 2, 3, 4, 5]  # someone else's choice
+    listed = [a["name"] for a in json.loads((T.INBOX / "audios.json").read_text())["audios"]]
+    assert listed == [name(1), name(3), name(4), name(5)]
+
+    (T.INBOX / "loic" / "erase-1.json").write_text(json.dumps({"names": [name(2), "../ilan/" + name(3), "x", 4]}))
+    (T.INBOX / "erase-2.json").write_text("not json")
+    T.time.time = lambda: now
+    T.tidy()
+    assert left("loic") == [1, 3, 4, 5] and left("ilan") == [1, 3, 4, 5]  # only theirs
+    assert not (T.OUT / "loic" / "2026-12-25_10-00-00 2.txt").exists() and T.names_in("erased", "loic") == {name(2)}
+    assert not list(T.INBOX.rglob("erase-*"))
+    lines = (d / "backup-exclude.txt").read_text().splitlines()
+    assert f"transcripts/loic/{name(2)[:-4]}.json" in lines and f"done/ilan/{name(4)}" in lines and f"inbox/{name(2)}" in lines
+    assert not any(name(3) in x or name(1) in x for x in lines)
+    assert next(T.backup_patterns("a", ["b[1]*$.m4a"], [])) == "done/a/b\\[1\\]\\*$$.m4a"
+print("ok keep, delete, erase")

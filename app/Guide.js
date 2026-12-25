@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { BackHandler, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { basicAuth, pcState } from './logic';
+import { accountName, basicAuth, pcState } from './logic';
 import { C, TOP } from './theme';
 
 const REPO = 'https://github.com/Ilangour/bigbro';
@@ -59,6 +59,7 @@ export default function Guide({ pairing, onScan, onClose }) {
           <>
             <Text style={s.title}>{state?.ok ? 'C’est relié' : 'Dernière vérification'}</Text>
             <Text style={[s.text, state?.ok && s.ok, state?.error && s.bad]}>{state?.text}</Text>
+            <Text style={s.text}>Compte : {accountName(pairing)}</Text>
             {state?.ok && <Text style={s.text}>Appuie sur le bouton rouge et parle une minute : ton texte arrive sur le PC quelques minutes après.</Text>}
             {state?.error && <Button label="Vérifier à nouveau" onPress={check} />}
             {state?.error && <Button quiet label="Ouvrir Tailscale" onPress={() => Linking.openURL(TAILSCALE)} />}

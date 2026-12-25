@@ -36,6 +36,8 @@ DIAR_REVISION = "8a527374977391da736e0daaef26855d949d9685"
 AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".ogg", ".opus"}
 POLL_S = 30
 SPLIT_S = int(os.environ.get("SPLIT_S", 900))  # duration of one part: PART_S in app/logic.js, Audio Memos "Split" setting
+TICK_S = 24 * 3600  # time left to tick the recordings to keep, once transcribed
+PART_NAME = re.compile(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d \d{1,4}\.m4a")  # partName in app/logic.js
 STABLE_S = 30  # Apache shows a file only once fully received (webdav/httpd.conf): a short margin is enough
 
 log = logging.getLogger("transcriber")
@@ -264,6 +266,135 @@ def move_to_owner_folders():
         log.info("Moved voice %s to voices/%s/", name.name, DEFAULT_OWNER)
 
 
+# --- What each person asks from the app: which audio to keep, what to erase -----------------
+# The app writes in their upload folder: settings.json {"audio": "keep" or "delete", "since": date or null,
+# "keep": [names]} and erase-*.json {"names": [names]}. audios.json tells it what is here.
+# Without settings nothing is ever deleted.
+
+def upload_folder(owner):
+    """Same rule as dashboard.py: the top of the inbox is for the single-user login."""
+    return INBOX / owner if (INBOX / owner).is_dir() else INBOX
+
+
+def write(path, text):
+    """Only if it changed, and never half-written."""
+    if path.exists() and path.read_text() == text:
+        return
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def names_in(kind, owner):
+    """Names kept in data/<kind>/<owner>.txt: "erased" (audio and text) or "deleted" (audio only)."""
+    try:
+        return set((DATA / kind / f"{owner}.txt").read_text().splitlines())
+    except FileNotFoundError:
+        return set()
+
+
+def remember(kind, owner, names):
+    (DATA / kind).mkdir(exist_ok=True)
+    with open(DATA / kind / f"{owner}.txt", "a") as f:
+        f.writelines(f"{n}\n" for n in names)
+
+
+def erase(owner):
+    """Erases the recordings asked for, audio and text. The search index follows the transcripts, the
+    dashboard and the backup follow data/erased. A part that arrives later is dropped too (main)."""
+    for request in sorted(upload_folder(owner).glob("erase-*.json")):
+        try:
+            names = [n for n in json.loads(request.read_text())["names"] if isinstance(n, str) and PART_NAME.fullmatch(n)]
+        except (ValueError, KeyError, TypeError):
+            names = []
+        remember("erased", owner, names)
+        for name in names:
+            stem = name.removesuffix(".m4a")
+            for f in (upload_folder(owner) / name, DONE / owner / name, FAILED / owner / name,
+                      FAILED / owner / f"{name}.error.txt", OUT / owner / f"{stem}.json", OUT / owner / f"{stem}.txt"):
+                f.unlink(missing_ok=True)
+        request.unlink()  # last: a crash before this starts again
+        log.info("Erased at the request of %s: %d recording(s)", owner, len(names))
+
+
+def settings_of(owner):
+    """(delete after transcription?, only what was transcribed since this time, names to keep).
+    Anything unclear means keep."""
+    try:
+        s = json.loads((upload_folder(owner) / "settings.json").read_text())
+        since = datetime.fromisoformat(s["since"]).timestamp() if s.get("since") else 0
+        return s.get("audio") == "delete", since, set(s.get("keep", []))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False, 0, set()
+
+
+_transcripts = {}  # path -> (mtime, start, seconds): not read again at each round
+
+
+def transcript_of(path):
+    """(time it was written, start, seconds) of a complete transcript, else None."""
+    try:
+        mtime = path.stat().st_mtime
+        if _transcripts.get(path, (None,))[0] != mtime:
+            d = json.loads(path.read_text())
+            if not isinstance(d["segments"], list):
+                return None
+            _transcripts[path] = (mtime, d["started_at"], d["audio_seconds"])
+        return _transcripts[path]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def expire(owner, now=None):
+    """Deletes the audio transcribed more than TICK_S ago, if this person chose so and did not tick it.
+    Never without its transcript. Returns the names whose audio must not be in the backup."""
+    now = now or time.time()
+    delete, since, keep = settings_of(owner)
+    here, leaving, gone = [], [], []
+    for f in sorted((DONE / owner).glob("*")):
+        if f.suffix.lower() not in AUDIO_EXT:
+            continue
+        done = transcript_of(OUT / owner / f"{f.stem}.json")
+        if delete and done and f.name not in keep and done[0] >= since:
+            if now - done[0] > TICK_S:
+                gone.append(f)
+                continue
+            leaving.append(f.name)
+        here.append({"name": f.name, "start": done and done[1], "seconds": done and done[2],
+                     "transcribed": done and round(done[0] * 1000)})
+    if gone:
+        remember("deleted", owner, [f.name for f in gone])
+        for f in gone:
+            f.unlink()
+        log.info("Audio deleted after transcription for %s: %d", owner, len(gone))
+    write(upload_folder(owner) / "audios.json", json.dumps({"audios": here}, ensure_ascii=False))
+    return leaving + sorted(names_in("deleted", owner))
+
+
+def backup_patterns(owner, audio, erased):
+    """What backup.sh leaves out, and takes out of the earlier backups (restic exclude patterns)."""
+    quoted = lambda n: re.sub(r"([\\*?\[\]])", r"\\\1", n).replace("$", "$$")
+    inbox = [f"inbox/{owner}"] + (["inbox"] if owner == DEFAULT_OWNER else [])
+    for name in audio + erased:
+        yield from (f"{d}/{quoted(name)}" for d in [f"done/{owner}", f"failed/{owner}", *inbox])
+    for name in erased:
+        yield from (f"transcripts/{owner}/{quoted(name.removesuffix('.m4a'))}{ext}" for ext in (".json", ".txt"))
+
+
+def tidy():
+    """Applies the choices of everyone. A problem with one person never stops the others."""
+    out, complete = [], True
+    for owner in sorted({DEFAULT_OWNER, *(p.name for p in INBOX.glob("*") if p.is_dir() and OWNER.fullmatch(p.name))}):
+        try:
+            erase(owner)
+            out += backup_patterns(owner, expire(owner), sorted(names_in("erased", owner)))
+        except Exception:
+            log.exception("Could not apply the choices of %s", owner)
+            complete = False
+    if complete:  # else the previous list stays
+        write(DATA / "backup-exclude.txt", "".join(f"{line}\n" for line in out))
+
+
 def process(path, whisper, diarizer, voices, out=None):
     out = out or OUT
     import numpy as np
@@ -342,7 +473,14 @@ def main():
 
     sizes = {}  # size seen at the previous poll
     while True:
+        tidy()
         for owner, path in pending():
+            tidy()  # a part may take minutes: what was asked meanwhile comes first
+            if not path.exists():
+                continue
+            if path.name in names_in("erased", owner):
+                path.unlink()  # erased from the phone while it was on its way
+                continue
             st = path.stat()
             # empty file = upload started but no data yet: never touched
             if st.st_size == 0 or sizes.get(path) != st.st_size or time.time() - st.st_mtime < STABLE_S:
@@ -362,7 +500,7 @@ def main():
                 dest.mkdir(parents=True, exist_ok=True)
                 (dest / f"{path.name}.error.txt").write_text(f"{type(e).__name__}: {e}\n")
             dest.mkdir(parents=True, exist_ok=True)
-            shutil.move(path, dest / path.name)  # never deleted
+            shutil.move(path, dest / path.name)  # deleted only by expire() or erase(), if asked
         time.sleep(POLL_S)
 
 
