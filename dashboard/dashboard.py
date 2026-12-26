@@ -15,10 +15,13 @@ What the person decides in the app (a task done, refused or corrected, a name co
 files, kept in acts.jsonl. home/dashboard.json stays the AI's board, never corrected: what is published, and shown
 to Claude, is view(board, acts), worked out again each time.
 
+A power loss can leave a file cut. processed.json and batches.json have a copy next to them (.copy); the board goes back
+to its latest readable version in history/, and what was read since then is read again. A cut file is kept as .damaged.
+
   dashboard.py <owner>              process what is new
   dashboard.py <owner> --skip-all   mark every present transcript as processed (existing dashboard)
 """
-import argparse, copy, fcntl, json, os, re, shutil, subprocess, sys, tempfile, unicodedata
+import argparse, contextlib, copy, fcntl, json, os, re, shutil, subprocess, sys, tempfile, unicodedata
 from datetime import date, datetime, timedelta
 from itertools import chain, filterfalse
 from pathlib import Path
@@ -33,6 +36,7 @@ KEEP = 300            # earlier versions kept in history/
 PUBLISHED = 50        # finished, and refused, tasks sent to the phone for each project: it downloads them every minute
 WAITS = [2, 10, 30, 60]  # minutes before asking again after 1, 2, 3, 4 or more failures in a row
 COLORS = ["#4ea7c9", "#8f84e0", "#5fb987", "#d49a3c", "#d9779b", "#e08a5b", "#8aa2c2", "#b5b14a", "#5aa9a0", "#a98be0"]
+PART_NAME = re.compile(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d \d{1,4}\.m4a")  # as in transcriber.py
 DAY, HOUR = r"^\d{4}-\d\d-\d\d$", r"^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$"
 
 
@@ -618,34 +622,75 @@ def forget(acts, board, erased, places, start=0):
     return out
 
 
+def erased_by(owner):
+    """The transcripts this person erased from the app: the requests the transcriber has not taken yet (it can be busy for
+    25 minutes), then its list. In that order: it writes in the list first, and deletes the request after."""
+    own, names = DATA / "inbox" / owner, []
+    # Without a folder the top of the inbox is theirs (same rule as in main()), except for a guest (add-user.sh).
+    folder = DATA / "inbox" if not own.is_dir() and not (SECRETS / "users" / f"{owner}.txt").exists() else own
+    for request in folder.glob("erase-*.json"):
+        try:
+            names += [n for n in json.loads(request.read_text())["names"] if isinstance(n, str) and PART_NAME.fullmatch(n)]
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):  # just taken, or unreadable: erases nothing
+            pass
+    with contextlib.suppress(FileNotFoundError):
+        names += (DATA / "erased" / f"{owner}.txt").read_text(errors="replace").splitlines()
+    return {f"{Path(n).stem}.json" for n in names}
+
+
+def is_board(x):
+    return isinstance(x, dict) and isinstance(x.get("projects"), list)
+
+
+def version_before(home, batches, i):
+    """(the board from before the batch i, i). If that version cannot be read, an earlier one, with the number of its
+    batch. None if there is none: never an empty board instead, everything would be read, and paid, again."""
+    if batches[i]["before"] is None:
+        return {"updated": "", "projects": []}, i
+    for j in range(i, -1, -1):
+        if (before := batches[j]["before"]) and is_board(old := recall(home / "history" / before, None)):
+            return old, j
+    return None
+
+
+def latest_version(home, batches, published):
+    """As version_before(), for a dashboard.json that cannot be read."""
+    if batches:
+        return version_before(home, batches, len(batches) - 1)
+    if versions := sorted((home / "history").glob("*.json")):  # an erasure undid every batch: the last version is the board
+        old = recall(versions[-1], None)
+        return (old, 0) if is_board(old) and (home / "batches.json").exists() else None  # without a log, nobody knows
+    return None if is_board(published) and published["projects"] else ({"updated": "", "projects": []}, 0)  # nothing was ever read
+
+
 def undo_erased(home, board, seen, erased):
     """Recordings erased from the app must leave the dashboard: goes back to the version before the first
     batch that held one; the other transcripts since then are processed again. Returns the board, or None
     if there is nothing to undo."""
-    file = home / "batches.json"
-    batches = json.loads(file.read_text()) if file.exists() else []
+    batches = read_twice(home / "batches.json")
     first = next((i for i, b in enumerate(batches) if erased & set(b["files"])), None)
     if first is None:
         return None
+    if not (version := version_before(home, batches, first)):
+        raise SystemExit(f"Cannot take erased recordings out of the dashboard: {batches[first]['before']} is gone or cannot be read")
+    old, first = version
     before = batches[first]["before"]
-    if before and not (home / "history" / before).exists():
-        raise SystemExit(f"Cannot take erased recordings out of the dashboard: {before} is gone")
-    old = json.loads((home / "history" / before).read_text()) if before else {"updated": "", "projects": []}
     if "ai" in board:
         old["ai"] = board["ai"]
     for b in batches[first:]:
         seen -= set(b["files"])
     later = {b["before"] for b in batches[first + 1:]}  # these versions hold what was erased, those of batches already undone too
-    for f in (home / "history").glob("*.json"):
+    for f in (home / "history").iterdir():
         if f.name in later or f.name > (before or ""):
             f.unlink()
-    (home / "tail.json").unlink(missing_ok=True)
+    for f in (home / "tail.json", *home.glob("*.damaged")):
+        f.unlink(missing_ok=True)
     save(home / "dashboard.json", old)
-    save(home / "processed.json", sorted(seen))
+    save_twice(home / "processed.json", sorted(seen))
     if acts := read_acts(home):
         write_acts(home, forget(acts, old, erased, DATA / "transcripts" / home.name), "w")
     shutil.rmtree(home / "bad-acts", ignore_errors=True)
-    save(file, batches[:first])  # last: a crash before this starts again
+    save_twice(home / "batches.json", batches[:first])  # last: a crash before this starts again
     return old
 
 
@@ -704,9 +749,17 @@ def ask(request, account):
 
 
 def save(path, value):
+    """Never half-written, even if the power goes."""
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(value, ensure_ascii=False))
-    tmp.replace(path)
+    try:
+        with open(tmp, "w") as f:
+            f.write(json.dumps(value, ensure_ascii=False))
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def recall(path, default):
@@ -715,6 +768,32 @@ def recall(path, default):
         return json.loads(path.read_text())
     except (OSError, ValueError):
         return default
+
+
+def copy_of(path):
+    return path.with_name(path.name + ".copy")
+
+
+def set_aside(path):
+    if path.exists():
+        path.replace(path.with_name(path.name + ".damaged"))
+
+
+def read_twice(path):
+    """A list that is not safe to lose, from its copy if it cannot be read; [] if there is none yet."""
+    both = path, copy_of(path)
+    if good := [v for v in (recall(p, None) for p in both) if isinstance(v, list)]:
+        return good[0]
+    if any(p.exists() for p in both):  # as an empty list, everything would be read, and paid, again
+        raise SystemExit(f"Dashboard stopped, Claude is not asked: neither {path.name} nor its copy can be read")
+    return []
+
+
+def save_twice(path, value):
+    """One after the other: a power loss can only cut one."""
+    for p in (path, copy_of(path)):
+        if recall(p, None) != value:
+            save(p, value)
 
 
 def main():
@@ -731,12 +810,42 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return  # the previous run is still working
-    board_file, seen_file = home / "dashboard.json", home / "processed.json"
-    board = json.loads(board_file.read_text()) if board_file.exists() else {"updated": "", "projects": []}
-    seen = set(json.loads(seen_file.read_text())) if seen_file.exists() else set()
     # Where the app reads it: the upload folder of its login (top of the inbox for the single-user login).
     own = DATA / "inbox" / args.owner
     public = (own if own.is_dir() else DATA / "inbox") / "dashboard.json"
+
+    board_file, seen_file, log = home / "dashboard.json", home / "processed.json", home / "batches.json"
+    done, batches = read_twice(seen_file), read_twice(log)
+    seen, board, version = set(done), recall(board_file, None), None
+    if not is_board(board):
+        if not board_file.exists() and not batches:
+            board = {"updated": "", "projects": []}
+        elif not (version := latest_version(home, batches, recall(public, None))):
+            raise SystemExit("Dashboard stopped, Claude is not asked: neither dashboard.json nor an earlier version can be read")
+    # Nothing is written before this line: what cannot be repaired stays as it is.
+    for file, value in ((seen_file, done), (log, batches)):
+        if file.exists() and not isinstance(recall(file, None), list):
+            set_aside(file)
+            print(f"{file.name} could not be read: taken from its copy", flush=True)
+        if file.exists() or copy_of(file).exists():  # an install from before the copies gets them here
+            save_twice(file, value)
+
+    def go_back(version):
+        """To an earlier board; what was read since then is read again. The log keeps these batches, for undo_erased()."""
+        old, first = version
+        if is_board(board) and "ai" in board:
+            old["ai"] = board["ai"]
+        seen.difference_update(*(b["files"] for b in batches[first:]))
+        if seen_file.exists():
+            save_twice(seen_file, sorted(seen))  # first: a crash before the end starts this again
+        if not is_board(board):
+            set_aside(board_file)
+        save(board_file, old)
+        return old
+
+    if version:
+        board = go_back(version)
+        print(f"dashboard.json could not be read: back to an earlier version, {len({n for b in batches[version[1]:] for n in b['files']})} transcripts to read again", flush=True)
 
     answer = public.with_name("answer.json")  # the app deletes it once read, unless it stopped waiting: it holds what was said
     if answer.exists() and datetime.now().timestamp() - answer.stat().st_mtime > 300:
@@ -750,23 +859,26 @@ def main():
         if public.parent.is_dir() and recall(public, None) != shown:  # no folder: installed before the other services
             save(public, shown)
 
-    erased, erased_file = set(), DATA / "erased" / f"{args.owner}.txt"  # written by the transcriber
-    if erased_file.exists():
-        erased = {f"{Path(n).stem}.json" for n in erased_file.read_text().splitlines()}
-    take = lambda: take_acts(home, public.parent, board, erased, DATA / "transcripts" / args.owner)
+    erased = erased_by(args.owner)
+    take = lambda: take_acts(home, public.parent, board, erased_by(args.owner), DATA / "transcripts" / args.owner)
     take()  # before the board goes back: a task decided just now is still on it; undo_erased() then goes over the acts
-    if erased:
-        if (old := undo_erased(home, board, seen, erased)) is not None:
-            board = old
-            print("Erased recordings taken out of the dashboard", flush=True)
+    if (old := undo_erased(home, board, seen, erased)) is not None:
+        board, batches = old, read_twice(log)
+        print("Erased recordings taken out of the dashboard", flush=True)
+    # Cut between the board and processed.json: its last batches would be read again on a board that already holds them.
+    first = len(batches)
+    while first and not seen.issuperset(batches[first - 1]["files"]):
+        first -= 1
+    if first < len(batches) and (version := version_before(home, batches, first)) and version[1] == first and version[0]["projects"] != board["projects"]:
+        board = go_back(version)
 
     acts = read_acts(home)
     publish()  # even empty: the app then knows that something fills it
 
     now = datetime.now().timestamp()
-    files = [f for f in (DATA / "transcripts" / args.owner).glob("*.json") if f.name not in seen and now - f.stat().st_mtime > 5]
+    files = [f for f in (DATA / "transcripts" / args.owner).glob("*.json") if f.name not in seen and f.name not in erased and now - f.stat().st_mtime > 5]
     if args.skip_all:
-        save(seen_file, sorted(seen | {f.name for f in files}))
+        save_twice(seen_file, sorted(seen | {f.name for f in files}))
         return print(f"{len(files)} transcripts marked as processed")
 
     account = account_of(args.owner)
@@ -804,8 +916,10 @@ def main():
     pending.sort()
     if silent := [f.name for *_, text, f in pending if not text]:
         seen |= set(silent)
-        save(seen_file, sorted(seen))
+        save_twice(seen_file, sorted(seen))
     pending = [x for x in pending if x[2]]
+    if not pending:
+        return retry.unlink(missing_ok=True)  # nothing is left to wait for
     failed = recall(retry, {"failures": 0, "until": 0})
     if 0 < failed["until"] - now <= WAITS[-1] * 60:  # further away: the clock of the machine was changed
         return
@@ -817,8 +931,8 @@ def main():
         first, last = batch[0][0], max(x[1] for x in batch)
         text = "\n\n".join(f"## {start:%Y-%m-%d}, {start:%H:%M} to {end:%H:%M}\n{body}" for start, end, body, _ in batch)
         context = home / "tail.json"  # end of the last piece, if this one follows it
-        tail = json.loads(context.read_text()) if context.exists() else None
-        follows = tail and timedelta(0) <= first - datetime.fromisoformat(tail["end"]) + timedelta(minutes=1) < timedelta(minutes=30)
+        tail = recall(context, None)
+        follows = isinstance(tail, dict) and timedelta(0) <= first - datetime.fromisoformat(tail["end"]) + timedelta(minutes=1) < timedelta(minutes=30)
         with_ids(board)
         shown = view(board, acts)
         request = (
@@ -826,35 +940,47 @@ def main():
             f"<dashboard updated=\"{board['updated']}\">\n{digest(shown)}\n</dashboard>\n\n"
             f"<names>\n{json.dumps(shown['names'], ensure_ascii=False)}\n</names>\n\n"
             f"<already_processed>\n{tail['text'] if follows else ''}\n</already_processed>\n\n<new_transcript>\n{text}\n</new_transcript>")
+        names, old = {f.name for *_, f in batch}, copy.deepcopy(board)
+        pause = lambda: {"failures": failed["failures"] + 1,
+                         "until": datetime.now().timestamp() + 60 * WAITS[min(failed["failures"], len(WAITS) - 1)]}
+        if erased_by(args.owner) - erased:
+            return  # asked since the start: the next run takes it off the board first
+        try:
+            save(retry, pause())  # before the call: whatever happens after it, it is not paid again every 2 minutes
+        except OSError as e:
+            raise SystemExit(f"Claude is not asked: the pause cannot be written ({e.strerror})")
         try:
             change, answer = ask(request, account)
-            acts = take()  # the call can last 20 minutes
+            if (erased_by(args.owner) - erased) & (seen | names):  # the call can last 20 minutes
+                retry.unlink(missing_ok=True)
+                return print("Recordings erased during the call: its answer is not used", flush=True)
+            acts = take()
             refused = apply(board, change, text, max(f"{last:%Y-%m-%d}", f"{first:%Y-%m-%d}"), acts, f"{last:%Y-%m-%dT%H:%M:%S}")
+            board["ai"] = "ok"
+            before = None
+            if board_file.exists():
+                before = f"{datetime.now():%Y-%m-%d_%H-%M-%S}.json"
+                save(home / "history" / before, old)
+                for f in sorted((home / "history").glob("*.json"))[:-KEEP]:
+                    f.unlink()
+            batches = (batches + [{"before": before, "files": sorted(names)}])[-KEEP:]
+            save_twice(log, batches)  # for undo_erased; written before the board, so none is ever missed
+            board["updated"] = max(board["updated"], f"{last:%Y-%m-%dT%H:%M}")
+            save(board_file, board)
+            publish()
+            seen |= names
+            save_twice(seen_file, sorted(seen))
+            save(context, {"end": last.isoformat(), "text": text[-4000:]})
         except Refused as e:
-            retry.unlink(missing_ok=True)  # has its own rule, above
             tell("refused")
+            retry.unlink(missing_ok=True)  # has its own rule, above
             raise SystemExit(f"AI account refused: {e}")
         except (Exception, SystemExit):
-            save(retry, {"failures": failed["failures"] + 1,
-                         "until": datetime.now().timestamp() + 60 * WAITS[min(failed["failures"], len(WAITS) - 1)]})
+            with contextlib.suppress(OSError):  # disk full: the one written before the call stays
+                save(retry, pause())  # from now on
             raise
-        board["ai"] = "ok"
-        before = None
-        if board_file.exists():
-            before = f"{datetime.now():%Y-%m-%d_%H-%M-%S}.json"
-            shutil.copy2(board_file, home / "history" / before)
-            for old in sorted((home / "history").glob("*.json"))[:-KEEP]:
-                old.unlink()
-        log = home / "batches.json"  # for undo_erased; written before the board, so none is ever missed
-        save(log, ((json.loads(log.read_text()) if log.exists() else []) + [{"before": before, "files": [f.name for *_, f in batch]}])[-KEEP:])
-        board["updated"] = max(board["updated"], f"{last:%Y-%m-%dT%H:%M}")
-        save(board_file, board)
-        publish()
-        seen |= {f.name for *_, f in batch}
-        save(seen_file, sorted(seen))
         retry.unlink(missing_ok=True)
         failed = {"failures": 0, "until": 0}
-        save(context, {"end": last.isoformat(), "text": text[-4000:]})
         # Counts only: the journal of the machine must not hold what was said.
         print(f"{len(batch)} transcripts, {size} characters: "
               + ", ".join(f"{len(change.get(k, []))} {k}" for k in ("discussions", "projects", "todo", "awaited", "changed", "closed", "decisions"))

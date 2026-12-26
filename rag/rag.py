@@ -8,6 +8,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -31,6 +32,7 @@ WORDS_WEIGHT = 0.05  # share of the word search in the score. Chosen on the sets
                      # separate control set, none is real speech): see test_search.py before changing it.
 MAX_CHARS = 40_000  # cap for transcript(): ~12,000 tokens, under Claude Code's MCP limit
 TS = "YYYY-MM-DD HH24:MI:SS"
+PART_NAME = re.compile(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d \d{1,4}\.m4a")  # as in transcriber.py
 
 log = logging.getLogger("rag")
 
@@ -96,6 +98,24 @@ def upload_gaps(files):
         if problems:
             report.append({"recording": prefix, "last_part_seen": max(parts), "problems": problems})
     return report
+
+
+def hidden():
+    """The transcripts the current owner erased from the phone, as named in the index. Hidden at once: the transcriber can be
+    busy for 25 minutes before it takes the requests (erase-*.json). The requests first, its list second: it writes in the
+    list, then deletes the request."""
+    data, who, names = TRANSCRIPTS.parent, owner.get(), []
+    for folder in [data / "inbox" / who] + [data / "inbox"] * (who == DEFAULT_OWNER):  # as in scan_uploads()
+        for request in folder.glob("erase-*.json"):
+            try:
+                names += [n for n in json.loads(request.read_text())["names"] if isinstance(n, str) and PART_NAME.fullmatch(n)]
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):  # just taken, or unreadable: erases nothing
+                pass
+    try:
+        names += (data / "erased" / f"{who}.txt").read_text(errors="replace").splitlines()
+    except OSError:
+        pass
+    return sorted({f"{who}/{n.rpartition('.')[0]}.json" for n in names})
 
 
 def scan_uploads(who):
@@ -280,7 +300,7 @@ mcp = MCPServer("bigbro", instructions=(
 PASSAGE_FILTER = """(%(since)s::timestamptz IS NULL OR end_at >= %(since)s::timestamptz)
     AND (%(until)s::timestamptz IS NULL OR start_at < %(until)s::timestamptz)
     AND (%(speaker)s::text IS NULL OR lower(%(speaker)s::text) = ANY(lower(speakers::text)::text[]))
-    AND owner = %(owner)s"""
+    AND owner = %(owner)s AND file <> ALL(%(hidden)s::text[])"""
 
 
 @mcp.tool()
@@ -306,7 +326,7 @@ def find(query, since=None, until=None, speaker=None, limit=15, also=""):
     """search(), for the phone app too. also: more words for the word search only, such as a name as it was heard."""
     limit = max(1, min(limit, 50))
     params = {"q": f"{also} {query}".strip(), "vec": str(embed([query])[0]), "n": limit * 4, "speaker": speaker or None,
-              "since": parse_when(since), "until": parse_when(until, end=True), "owner": owner.get()}
+              "since": parse_when(since), "until": parse_when(until, end=True), "owner": owner.get(), "hidden": hidden()}
     with db() as conn:
         # Native in pgvector >= 0.8: keeps scanning the index when filters discard neighbours.
         conn.execute("SET hnsw.iterative_scan = relaxed_order")
@@ -347,9 +367,10 @@ def transcript(since: str, until: str, speaker: str | None = None) -> dict:
             f"""SELECT to_char(start_at, '{TS}'), coalesce(speaker, 'unknown'), text FROM segments
                 WHERE owner = %(owner)s AND start_at >= %(since)s::timestamptz AND start_at < %(until)s::timestamptz
                   AND (%(speaker)s::text IS NULL OR lower(speaker) = lower(%(speaker)s::text))
+                  AND file <> ALL(%(hidden)s::text[])
                 ORDER BY start_at, id""",
             {"since": parse_when(since), "until": parse_when(until, end=True),
-             "speaker": speaker or None, "owner": owner.get()}).fetchall()
+             "speaker": speaker or None, "owner": owner.get(), "hidden": hidden()}).fetchall()
     lines, size, resume = [], 0, None
     for start, who, text in rows:
         line = f"[{start}] {who} : {text}"
@@ -375,7 +396,7 @@ def days() -> dict:
             """SELECT to_char(date_trunc('day', start_at), 'YYYY-MM-DD'), to_char(min(start_at), 'HH24:MI'),
                       to_char(max(end_at), 'HH24:MI'), round(sum(extract(epoch FROM end_at - start_at)))::int,
                       count(*), array_agg(DISTINCT coalesce(speaker, 'unknown'))
-               FROM segments WHERE owner = %s GROUP BY 1 ORDER BY 1""", (owner.get(),)).fetchall()
+               FROM segments WHERE owner = %s AND file <> ALL(%s::text[]) GROUP BY 1 ORDER BY 1""", (owner.get(), hidden())).fetchall()
     return {"days": [
         {"day": r[0], "first_speech": r[1], "last_speech": r[2], "speech_seconds": r[3],
          "segments": r[4], "speakers": r[5]} for r in rows],
