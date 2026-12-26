@@ -27,6 +27,8 @@ jobs:
           python test_answer.py
       - name: Health check (alerts)
         run: infra/compose/test_check.sh
+      - name: Install (messages, waits, QR code)
+        run: infra/compose/test_setup.sh
       - name: App (part names, pairing, upload decisions)
         working-directory: app
         run: node --test
