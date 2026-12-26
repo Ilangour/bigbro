@@ -122,13 +122,14 @@ is "cleaned" "$([ ! -e "$done" ] || echo yes)" yes
 # once when its process no longer exists on the computer of the same name. The hour is inside the encrypted lock, and a
 # container has no clock of its own: so the tests use the second case. The 200 processes give restic a number
 # that the one looking at the lock, number 1 in its container, does not have.
+# restic writes a lock as <name>-tmp-<number>, which blocks nothing, then renames it: wait for the whole name.
 power_cut() {  # <name of the computer>
   # shellcheck disable=SC2016
   "$docker" run --rm --hostname "$1" --user "$(id -u):$(id -g)" -e RESTIC_REPOSITORY -e RESTIC_PASSWORD_FILE=/s/restic-password \
     -v "$C/secrets:/s:ro" -v "$T/repo:$T/repo" --entrypoint sh restic/restic:0.18.1 -c '
       for i in $(seq 200); do /bin/true; done
       restic --no-cache --limit-download 1 check --read-data & pid=$!
-      for i in $(seq 300); do [ -z "$(ls "$RESTIC_REPOSITORY/locks")" ] || break; sleep 0.1; done
+      for i in $(seq 300); do ! ls "$RESTIC_REPOSITORY/locks" | grep -qv tmp || break; sleep 0.1; done
       kill -9 $pid' > /dev/null 2>&1
 }
 locks() { find "$T/repo/locks" -type f | wc -l | tr -d ' '; }
