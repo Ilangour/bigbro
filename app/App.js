@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, AppState, Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, BackHandler, Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import {
   AudioModule, AudioQuality, IOSOutputFormat, requestNotificationPermissionsAsync, requestRecordingPermissionsAsync, setAudioModeAsync,
@@ -7,16 +7,16 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import { accountDir, adopt, dropSharedCopies, eraseDir, follow, partsIn, queueDir, recover, runningFile, waitingIn } from './account';
+import { accountDir, accountPath, adopt, dropSharedCopies, eraseDir, follow, partsIn, queueDir, recover, runningFile, waitingIn } from './account';
 import {
   accountId, accountName, basicAuth, msUntilPartEnd, parsePairing, PART_S, partName, partsToErase, recordingPrefix, sendAll, uploadUrl,
 } from './logic';
 import { clockMoved, cutAt, decide, hhmm, nearlyFull, resumedText } from './recording';
 import { firstText, follows, onSent } from './firstday';
 import Dashboard, { useDashboard } from './Dashboard';
-import { daysOf, sameAccount, stillRecent, waitingText } from './kept';
+import { daysOf, sameAccount, stillRecent, unfinishedMove, waitingText } from './kept';
 import { ask, forgetDays } from './Days';
-import Guide from './Guide';
+import Guide, { checkPc } from './Guide';
 import Ai from './Ai';
 import Profile from './Profile';
 import { BOTTOM, Button, C, Press, T, TOP } from './theme';
@@ -31,6 +31,8 @@ const OPTIONS = {
 const RETRY_MS = 2 * 60 * 1000;
 const WATCH_MS = 5000;
 const FIRST_MS = 15000;
+const STUCK_MS = 20000;
+const STUCK = 'Un envoi vers l’ancienne adresse est resté bloqué. Ferme BigBro, puis rouvre-le : rien n’est perdu.';
 
 // Finished parts wait in the queue of their account until the PC confirms it has them; a file there = not sent yet.
 const queued = (p) => partsIn(queueDir(p));
@@ -73,7 +75,7 @@ const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) %
 const rec = { current: null };
 const pairingRef = { current: null };
 const authRefused = { current: false };
-const uploading = { current: false };
+const uploading = { current: null }; // the AbortController of the upload() under way
 const again = { current: false }; // upload() was called while it was running
 const recent = { current: [] }; // parts finished lately, for eraseRecent: { name, queue, account, startMs, endMs }
 const partStartedMs = { current: 0 };
@@ -107,11 +109,31 @@ const isFull = () => { try { return nearlyFull(Paths.availableDiskSpace); } catc
 const refresh = () => show({ waiting: queued(pairingRef.current), recording: rec.current && { ...rec.current }, full: isFull() });
 
 // Kept in the folder of the account: the first text is followed across launches, and told only once.
-const firstFile = (p) => new File(accountDir(p), 'first-text.json');
+// accountPath: an upload that ends late must not bring back the folder of an account that moved away.
+const firstFile = (p) => new File(accountPath(p), 'first-text.json');
 const readFirst = (p) => { try { const f = firstFile(p); return f.exists ? JSON.parse(f.textSync()) : null; } catch { return null; } };
 const keepFirst = (p, first) => {
+  if (!accountPath(p).exists) return;
   try { firstFile(p).writeSync(JSON.stringify(first)); } catch { /* phone full: the sending goes on */ }
   if (accountKey(p) === accountKey(pairingRef.current)) show({ first });
+};
+
+// Launch: ends a move to a new address that was cut (see usePairing). Returns the pairing to use. Whatever fails here
+// is for the next launch: the app opens all the same.
+const finishMove = async (stored) => {
+  let used = stored;
+  try {
+    const text = await SecureStore.getItemAsync('moving').catch(() => ''); // unreadable: dropped, like one of another account
+    if (text === null) return used;
+    const to = unfinishedMove(stored, text);
+    if (to) {
+      follow(stored, to);
+      used = to;
+      await SecureStore.setItemAsync('pairing', JSON.stringify(to));
+    }
+    await SecureStore.deleteItemAsync('moving');
+  } catch { /* 'moving' is still there */ }
+  return used;
 };
 
 // Asks the PC what became of the last part sent, until this account has a text.
@@ -154,6 +176,7 @@ export default function App() {
   useEffect(() => { if (first?.state === 'ready' && tab === 'activity' && trail.some((x) => x.day)) keepFirst(pairing, { state: 'seen' }); }, [first, tab, trail]);
 
   const checking = useRef(false);
+  const asked = useRef(null); // the check of a new code under way, see checkCode
 
   const upload = useCallback(async () => {
     const p = pairingRef.current;
@@ -162,7 +185,7 @@ export default function App() {
     const queue = queueDir(p), names = queued(p);
     const erasures = eraseDir(p).list();
     if (!names.length && !erasures.length) return;
-    uploading.current = true;
+    const { signal } = uploading.current = new AbortController(); // see stopSending
     show({ sending: names.length > 0 });
     // iOS delays 'background' transfers started while the screen is locked (Wi-Fi, charger…), or for as long as the PC is
     // away. While recording, the app is awake: send now. After Stop or a cut, let the system finish without the app.
@@ -171,22 +194,23 @@ export default function App() {
       const auth = basicAuth(p.user, p.password);
       for (const f of erasures) {
         try {
-          const r = await f.upload(uploadUrl(p.url, f.name), { httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'application/json', sessionType: session() });
+          const r = await f.upload(uploadUrl(p.url, f.name), { httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'application/json', sessionType: session(), signal });
           if (r.status === 201 || r.status === 204) f.delete();
         } catch { break; } // PC unreachable: at the next try
       }
       if (shown.notice?.startsWith(ERASED_HERE) && accountKey(pairingRef.current) === accountKey(p)) sayErased(); // else a newer notice
       const r = await sendAll(names, async (name) => (await new File(queue, name).upload(uploadUrl(p.url, name), {
-        httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'audio/mp4', sessionType: session(),
+        httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'audio/mp4', sessionType: session(), signal,
       })).status);
       r.sent.map((name) => new File(queue, name)).forEach((f) => f.exists && f.delete()); // may have been erased meanwhile
       if (r.sent.length) keepFirst(p, onSent(readFirst(p), names[0], r.sent.at(-1)));
       if (accountKey(pairingRef.current) === accountKey(p)) show({ sent: [...r.sent.reverse(), ...shown.sent].slice(0, 30) });
-      if (pairingRef.current !== p) return; // paired again meanwhile: these errors are not its own
+      if (pairingRef.current !== p || signal.aborted) return; // paired again meanwhile: these errors are not its own
       show({ errors: r.failed });
       authRefused.current = r.stopped;
     } finally {
-      uploading.current = false;
+      uploading.current = null;
+      if (shown.notice === STUCK) setNotice(null);
       show({ sending: false });
       refresh();
       if (again.current || pairingRef.current !== p) { again.current = false; upload(); }
@@ -413,7 +437,10 @@ export default function App() {
     authRefused.current = false; // a refusal may have been temporary: asked again each time the app is opened, or comes back
     // In the chain of the recorder: nothing is recorded before the parts left by the last time are safe.
     const ready = serial(async () => {
-      if (!pairingRef.current) pairingRef.current = JSON.parse(await SecureStore.getItemAsync('pairing')); // else known since the last screen
+      if (!pairingRef.current) { // else known since the last screen
+        const stored = JSON.parse(await SecureStore.getItemAsync('pairing'));
+        pairingRef.current = rec.current ? stored : await finishMove(stored);
+      }
       try {
         const n = recover(pairingRef.current, recordingName());
         if (n) { setTab('record'); setNotice(n > 1 ? `${n} parties interrompues ont été récupérées.` : 'Une partie interrompue a été récupérée.'); }
@@ -440,18 +467,17 @@ export default function App() {
     };
     ready.then(() => Linking.getInitialURL()).then(onLink); // once the current account is known
     const linkSub = Linking.addEventListener('url', ({ url }) => ready.then(() => onLink(url)));
-    return () => { clearInterval(retry); clearInterval(watcher); clearInterval(tick); sub.remove(); linkSub.remove(); };
+    return () => { clearInterval(retry); clearInterval(watcher); clearInterval(tick); sub.remove(); linkSub.remove(); asked.current = null; };
   }, []);
 
   // A scanned code, or a link opened on the phone. Never changes the account without a clear yes.
   const onPaired = (p) => {
-    const old = pairingRef.current;
+    const old = pairingRef.current, same = old && accountId(old) === accountId(p);
+    asked.current = null; // a check under way was about an older code
+    if (same && old.password !== p.password) { checkCode(old, p); return; }
     setScanning(false);
-    if (old && accountId(old) === accountId(p)) { usePairing(p); return; } // same account, new code
-    if (rec.current) {
-      Alert.alert('Enregistrement en cours', 'Arrête-le avant de changer de compte.');
-      return;
-    }
+    if (same) { usePairing(p); return; }
+    if (rec.current) { stopFirst(); return; }
     if (old && sameAccount(old, p)) {
       Alert.alert('Ton PC a changé d’adresse', `C’est le même compte : ${accountName(p)}.\n\nTout ce qui attend sur ce téléphone partira à cette nouvelle adresse.`, [
         { text: 'Annuler', style: 'cancel' },
@@ -469,6 +495,29 @@ export default function App() {
     ]);
   };
 
+  const stopFirst = () => Alert.alert('Enregistrement en cours', 'Arrête-le avant de changer de compte.');
+
+  // Same account, another password: the login that works only leaves for one the PC accepts, or on a clear yes.
+  // The scanner, if the code came from it, stays open meanwhile: closing it, or another code, drops the answer.
+  const checkCode = async (old, p) => {
+    const mine = asked.current = {};
+    setScanning((open) => open && 'checking');
+    const { ok, status } = await checkPc(p);
+    if (asked.current !== mine || pairingRef.current !== old) return;
+    asked.current = null;
+    if (status === 401 || status === 403) {
+      setScanning((open) => !!open);
+      Alert.alert('Code refusé', 'Ton PC ne reconnaît pas ce code. Rien n’a changé. Scanne celui qu’il affiche maintenant.');
+      return;
+    }
+    setScanning(false);
+    if (ok) { usePairing(p); return; }
+    Alert.alert('PC injoignable', 'Impossible de vérifier ce nouveau code. Garde l’ancien si tes envois marchaient.', [
+      { text: 'Garder l’ancien', style: 'cancel' },
+      { text: 'Utiliser le nouveau', onPress: () => { if (pairingRef.current === old) usePairing(p); } },
+    ]);
+  };
+
   const usePairing = async (p) => {
     const old = pairingRef.current;
     if (rec.current && accountId(p) !== (old && accountId(old))) return; // started meanwhile
@@ -477,16 +526,19 @@ export default function App() {
     if (!same) try { recover(pairingRef.current, recordingName()); } catch { Alert.alert('Compte inchangé', 'Une partie enregistrée n’a pas pu être rangée. Ferme l’appli, rouvre-la, puis réessaie.'); return; }
     try {
       if (moved) {
+        await SecureStore.setItemAsync('moving', JSON.stringify(p)); // cut from here on, the next launch finishes it
+        if (pairingRef.current !== old) return;
+        if (rec.current) { SecureStore.deleteItemAsync('moving').catch(() => {}); stopFirst(); return; } // started meanwhile
         forgetDays(old, []); // an answer on its way must not be kept in the folder that goes
-        follow(old, p); // before the pairing: cut in between, the same code scanned again finishes it
-      }
-      await SecureStore.setItemAsync('pairing', JSON.stringify(p));
+        stopSending();
+        follow(old, p); // nothing waits from here to pairingRef: nobody sees the old account without its folder
+      } else await SecureStore.setItemAsync('pairing', JSON.stringify(p));
     } catch {
       Alert.alert('Compte inchangé', 'Ce téléphone n’a pas pu garder la nouvelle adresse. Rien n’est perdu : scanne à nouveau le QR code.');
       return;
     }
-    // What can still be erased has moved too, and a recording started this very moment.
-    if (moved) [...recent.current, rec.current].filter((x) => x?.account === accountId(old)).forEach((x) => Object.assign(x, { queue: queueDir(p), account: accountId(p) }));
+    // What can still be erased has moved too.
+    if (moved) recent.current.filter((x) => x.account === accountId(old)).forEach((x) => Object.assign(x, { queue: queueDir(p), account: accountId(p) }));
     pairingRef.current = p;
     authRefused.current = false;
     adopt(p);
@@ -498,6 +550,22 @@ export default function App() {
     show({ errors: {} });
     refresh();
     upload();
+    try {
+      if (moved) await SecureStore.setItemAsync('pairing', JSON.stringify(p));
+      await SecureStore.deleteItemAsync('moving'); // also one left by a move that failed
+    } catch { /* the next launch does it */ }
+  };
+
+  // iOS can wait for days for an address that no longer exists. Should the cancel not work, only a new launch frees the queue.
+  const stopSending = () => {
+    const stuck = uploading.current;
+    if (!stuck) return;
+    stuck.abort();
+    const look = () => setTimeout(() => {
+      if (uploading.current !== stuck) return;
+      if (rec.current) look(); else setNotice(STUCK); // never "close the app" while it records
+    }, STUCK_MS);
+    look();
   };
 
   // The clock draws this screen again every second. Not the board, which can hold a year: only when it changes, or the date.
@@ -506,7 +574,7 @@ export default function App() {
     <Dashboard key={pairing ? accountId(pairing) : 'none'} tab={tab} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} onAi={() => setAi(true)} />
   ), [tab, trail, store, pairing, today]);
 
-  if (scanning) return <Scanner onPaired={onPaired} onCancel={() => setScanning(false)} />;
+  if (scanning) return <Scanner checking={scanning === 'checking'} onPaired={onPaired} onCancel={() => { asked.current = null; setScanning(false); }} />;
   if (guide) return <Guide pairing={pairing} onScan={() => setScanning(true)} onClose={() => setGuide(false)} onStart={() => { setGuide(false); setProfile(false); setTab('record'); setTrail([]); }} />;
 
   if (ai && pairing) return <Ai pairing={pairing} filled={!!(store.data?.ai || store.data?.can)} state={store.data?.ai} onClose={() => { setAi(false); store.load(true); }} onSent={() => store.load(true)} />;
@@ -542,7 +610,7 @@ export default function App() {
             <Text style={s.hint}>{cut
               ? 'BigBro réessaie. Garde l’appli ouverte pour reprendre plus vite.'
               : recording ? `Partie ${recording.part} en cours. ${GO_ON}`
-              : "Envoyé à ton PC toutes les 15 minutes, même écran verrouillé."}</Text>
+              : pairing ? 'Envoyé à ton PC toutes les 15 minutes, même écran verrouillé.' : 'Gardé sur ce téléphone jusqu’à ce que tu relies un PC.'}</Text>
             {full && <Text style={[s.notice, s.centered]}>Presque plus de place sur ce téléphone.</Text>}
           </View>
           {erasable && <Button quiet erase label="Effacer les 15 dernières minutes" onPress={onErasePress} style={s.center} />}
@@ -608,17 +676,26 @@ const Tab = ({ name, on, onPress }) => (
   </Pressable>
 );
 
-function Scanner({ onPaired, onCancel }) {
-  const [permission, requestPermission] = useCameraPermissions();
+// checking: the code just read is being tried on the PC.
+function Scanner({ checking, onPaired, onCancel }) {
+  const [permission, requestPermission, readPermission] = useCameraPermissions();
   const [error, setError] = useState(null);
-  const done = useRef(false);
+  const read = useRef(null); // the last code: the camera sees the same one many times a second
+
+  useEffect(() => {
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { onCancel(); return true; });
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') readPermission(); }); // back from the settings
+    return () => { back.remove(); sub.remove(); };
+  }, []);
 
   if (!permission) return <View style={s.screen} />;
   if (!permission.granted) {
     return (
       <View style={s.ask}>
-        <Text style={s.text}>BigBro a besoin de la caméra pour lire le QR code du PC.</Text>
-        <Button label="Autoriser" onPress={requestPermission} />
+        <Text style={s.text}>{permission.canAskAgain ? 'BigBro a besoin de la caméra pour lire le QR code du PC.' : 'La caméra est refusée. Autorise-la dans les réglages du téléphone.'}</Text>
+        {permission.canAskAgain
+          ? <Button label="Autoriser" onPress={requestPermission} />
+          : <Button label="Ouvrir les réglages" onPress={() => Linking.openSettings()} />}
         <Button quiet label="Annuler" onPress={onCancel} />
       </View>
     );
@@ -627,17 +704,18 @@ function Scanner({ onPaired, onCancel }) {
     <View style={s.scanner}>
       <CameraView style={StyleSheet.absoluteFill} barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
         onBarcodeScanned={({ data }) => {
-          if (done.current) return;
+          if (checking) return;
+          if (data === read.current) { setError('Ton PC ne reconnaît pas ce code.'); return; } // still here: it was refused
           try {
             const p = parsePairing(data);
-            done.current = true;
+            read.current = data;
             onPaired(p);
           } catch (e) {
             setError(e.message);
           }
         }} />
       <View style={s.scanBar}>
-        <Text style={s.scanText}>{error ?? 'Vise le QR code affiché sur le PC'}</Text>
+        <Text style={s.scanText} accessibilityLiveRegion="polite">{checking ? 'Je vérifie ce code…' : error ?? 'Vise le QR code affiché sur le PC'}</Text>
         <Pressable onPress={onCancel} style={s.scanCancel} accessibilityRole="button"><Text style={[s.scanText, s.strong]}>Annuler</Text></Pressable>
       </View>
     </View>

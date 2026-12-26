@@ -19,11 +19,20 @@ export const daysOf = (parts) => [...new Set(parts.flatMap((x) => [x.startMs, x.
 const folderOf = (p) => p.url.replace(/^https?:\/\/[^/]+/, '');
 export const sameAccount = (a, b) => a.user === b.user && a.password === b.password && folderOf(a) === folderOf(b);
 
-// What stays behind when the account changes: "2 parties et 1 effacement attendent dans l’ancien compte. (…)". '' if nothing.
+// What a launch finds: the stored pairing, and the text kept under 'moving' while an account goes to its new address
+// (usePairing). Returns the pairing to follow, or null: nothing to finish, another account, or unreadable.
+export function unfinishedMove(stored, text) {
+  try {
+    const to = JSON.parse(text);
+    return sameAccount(stored, to) && to.url !== stored.url ? to : null;
+  } catch { return null; }
+}
+
+// What stays behind when the account changes: "2 parties et 1 demande d’effacement attendent dans l’ancien compte. (…)". '' if nothing.
 export function waitingText({ parts = 0, erasures = 0, decisions = 0 }) {
-  const all = [[parts, 'partie'], [erasures, 'effacement'], [decisions, 'choix']].filter(([n]) => n > 0)
-    .map(([n, word]) => `${n} ${word}${n > 1 && word !== 'choix' ? 's' : ''}`);
+  const all = [[parts, 'partie', ''], [erasures, 'demande', ' d’effacement'], [decisions, 'modification', ' de ton tableau']].filter(([n]) => n > 0)
+    .map(([n, word, of]) => `${n} ${word}${n > 1 ? 's' : ''}${of}`);
   if (!all.length) return '';
-  const many = parts + erasures + decisions > 1, they = `${all.length === 1 && parts ? 'Elle' : 'Il'}${many ? 's' : ''}`;
-  return `${all.length > 1 ? `${all.slice(0, -1).join(', ')} et ` : ''}${all.at(-1)} ${many ? 'attendent' : 'attend'} dans l’ancien compte. ${they} ${many ? 'partiront' : 'partira'} quand tu le relieras à nouveau.`;
+  const many = parts + erasures + decisions > 1;
+  return `${all.length > 1 ? `${all.slice(0, -1).join(', ')} et ` : ''}${all.at(-1)} ${many ? 'attendent' : 'attend'} dans l’ancien compte. ${many ? 'Elles partiront' : 'Elle partira'} quand tu le relieras à nouveau.`;
 }

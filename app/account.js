@@ -11,6 +11,7 @@ const inside = (root, ...path) => {
   return dir;
 };
 export const accountDir = (p) => inside(Paths.document, 'accounts', accountId(p));
+export const accountPath = (p) => new Directory(Paths.document, 'accounts', accountId(p)); // not created
 export const cacheDir = (p) => inside(Paths.cache, 'accounts', accountId(p));
 // Not paired yet: the parts wait outside any account, for the first one paired.
 export const queueDir = (p) => (p ? inside(accountDir(p), 'queue') : inside(Paths.document, 'queue'));
