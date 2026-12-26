@@ -125,15 +125,14 @@ def known_parts(problems):
     """The parts of the current owner, as cover() takes them, without those erased from the phone.
     problems: rag.scan_uploads()."""
     who = rag.owner.get()
-    try:
-        names = (rag.TRANSCRIPTS.parent / "erased" / f"{who}.txt").read_text(errors="replace").splitlines()
-    except OSError:
-        names = []
-    erased = {part_of(name.rpartition(".")[0]) for name in names}
+    erased = {part_of(name.rpartition("/")[2].removesuffix(".json")) for name in rag.hidden()}
     with rag.db() as conn:
+        # Not "name IN (SELECT ...)": past work_mem (about 2,000 parts) that list is read again for each file, 35 s
+        # at 4,000. See test_scale.py.
         read = conn.execute(
-            "SELECT name, started_at::timestamp, audio_seconds, name IN (SELECT file FROM segments WHERE owner = %(who)s) "
-            "FROM files WHERE split_part(name, '/', 1) = %(who)s", {"who": who}).fetchall()
+            "SELECT name, started_at::timestamp, audio_seconds, file IS NOT NULL FROM files "
+            "LEFT JOIN (SELECT DISTINCT file FROM segments WHERE owner = %(who)s) spoke ON file = name "
+            "WHERE split_part(name, '/', 1) = %(who)s", {"who": who}).fetchall()
     rows = [(*part_of(name.rpartition("/")[2].removesuffix(".json")), start, seconds, "voice" if spoke else "quiet")
             for name, start, seconds, spoke in read if not start or start.year < 9999]
     # Transcribed, not indexed yet: neither in the database nor a problem.
@@ -225,8 +224,8 @@ def day(request):
     with rag.db() as conn:
         rows = conn.execute(
             "SELECT to_char(start_at, 'HH24:MI:SS'), speaker, text, file FROM segments "
-            "WHERE owner = %s AND start_at >= %s::timestamptz AND start_at < %s::timestamptz ORDER BY start_at, id",
-            (rag.owner.get(), start, end)).fetchall()
+            "WHERE owner = %s AND start_at >= %s::timestamptz AND start_at < %s::timestamptz AND file <> ALL(%s::text[]) ORDER BY start_at, id",
+            (rag.owner.get(), start, end, rag.hidden())).fetchall()
     name, parts = f"{start:%Y-%m-%d}", [p for p in known_parts(rag.scan_uploads(rag.owner.get()))
                                         if p[2] is None or abs(p[2] - start) < timedelta(days=3)]  # the others tell nothing of it
     labels, said = voices.labels_of([name])[name] if rows else {}, []

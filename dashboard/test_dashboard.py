@@ -198,12 +198,15 @@ def transcript(name, content):
     os.utime(place / name, (1, 1))
 
 
+stops = SystemExit
+
+
 def run():
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         try:
             dashboard.main()
-        except SystemExit:
+        except stops:
             pass
     return out.getvalue()
 
@@ -700,4 +703,377 @@ for i, (a, b, now) in enumerate([("Mya", "Mai", "Mai"), ("Mai", "Mia", "Mia"), (
     assert shown()["projects"][0]["people"] == [now], (a, b)
     assert shown()["names"] == {"Mya": now}, (a, b)  # not "Mai": it was typed, never heard
 assert not any(w in log() for w in ("Zelda", "Zoé", "Zora"))
+
+# --- Erased at once, and repaired after a power loss -------------------------------------------
+import errno, itertools
+os.fsync = lambda fd: None  # hundreds of boards: 30 s of waiting for the disk, for nothing here
+W4 = ["cafetière", "divorce", "devis", "radiateur"]
+STEMS = [f"2026-12-26_09-00-00 {i}" for i in (1, 2, 3, 4)]
+
+
+def writer(request, account):
+    """One task, one discussion and one person for each word of the new transcript."""
+    clock[0] += 5
+    new = request.split("<new_transcript>")[1]
+    asked.append(request)
+    here = [(i, w) for i, w in enumerate(W4) if w in new]
+    return EMPTY | {"todo": [task(f"Penser au {w}", project="shop", since="2026-12-26", source=spoken("2026-12-26", f"09:{15 * i + 2:02}:00") | {"text": w}) for i, w in here],
+                    "discussions": [talk(project="shop", date="2026-12-26", start=f"09:{15 * i:02}", end=f"09:{15 * i + 5:02}", title=f"Le {w}", people=[f"Monsieur {w}"]) for i, w in here]}, {}
+
+
+def fill(count=4, owner="me"):
+    """A board filled with one batch for each part, and a decision of the person on the first two tasks."""
+    global asked
+    asked, dashboard.ask, dashboard.MAX_CHARS = [], writer, 1
+    start(owner)
+    dashboard.save(home / "dashboard.json", {"updated": "", "projects": [raw["projects"][0] | {"mine": [], "theirs": [], "done": [], "episodes": [], "people": []}]})
+    for i in range(count):
+        part(i)
+    run()
+    ids = {x["what"]: x["id"] for x in shown()["projects"][0]["mine"]}
+    send(*(act(i, "2026-12-26T11:00:00", to, w, ids[w], {"date": "2026-12-26", "time": f"09:{15 * i + 2:02}:00"})
+           for i, to, w in ((0, "done", "Penser au cafetière"), (1, "refused", "Penser au divorce")) if w in ids))
+    run()
+    asked.clear()
+
+
+part = lambda i: transcript(f"{STEMS[i]}.json", json.dumps({"started_at": f"2026-12-26T09:{15 * i:02}:00", "audio_seconds": 900, "segments": [{"start": 120, "speaker": "SPEAKER_00", "text": W4[i]}]}))
+request = lambda *names, folder=None, file="erase-1.json": ((folder or box) / file).write_text(json.dumps({"names": [f"{n}.m4a" for n in names]}))
+tasks_shown = lambda: {x["what"].split()[-1]: l for l in ("mine", "done", "refused") for x in shown()["projects"][0][l]}
+titles = lambda: sorted(e["title"].split()[-1] for e in shown()["projects"][0]["episodes"])
+written = lambda word: [f.name for f in [*home.rglob("*"), public] if f.is_file() and word in f.read_text(errors="replace")]
+WHOLE = {"cafetière": "done", "divorce": "refused", "devis": "mine", "radiateur": "mine"}
+
+
+def later_runs(n=5):
+    out = ""
+    for _ in range(n):
+        out += run()
+        clock[0] += 120
+    return out
+
+
+# The transcriber is busy: the transcript is still there, only the request waits. Read already, or not yet
+fill(3)
+part(3)
+request(STEMS[1], STEMS[3], "../../x")
+(box / "erase-2.json").write_text("{ cut"), (box / "erase-3.json").write_text(json.dumps({"names": [None, f"x/{STEMS[0]}.m4a", STEMS[0], "*"]})), (box / "erase-4.json").write_text("[" * 100_000)
+later_runs()
+assert (place / f"{STEMS[1]}.json").exists() and asked and not any("divorce" in r or "radiateur" in r for r in asked)
+assert not written("divorce") and not written("radiateur") and tasks_shown() == {"cafetière": "done", "devis": "mine"} and titles() == ["cafetière", "devis"]
+n = len(asked)
+(root / "erased/me.txt").write_text(f"{STEMS[1]}.m4a\n{STEMS[3]}.m4a\n")  # then the transcriber does its part
+[(place / f"{STEMS[i]}.json").unlink() for i in (1, 3)], [f.unlink() for f in box.glob("erase-*.json")]
+later_runs()
+assert len(asked) == n and tasks_shown() == {"cafetière": "done", "devis": "mine"} and "act1" in shown()["heard"]
+
+# Whose request: the top of the inbox is for who has no folder there, never for a guest nor for someone with a folder
+for owner, folder, top in (("me", True, False), ("me", False, True), ("mia", True, False), ("mia", False, False)):
+    start(owner)
+    request(STEMS[0], folder=root / "inbox")
+    if not folder:
+        shutil.rmtree(box)
+    assert dashboard.erased_by(owner) == ({f"{STEMS[0]}.json"} if top else set()), (owner, folder)
+# The transcriber takes a request between the two readings: in its list by then
+start()
+request(STEMS[0])
+plain_glob = Path.glob
+
+
+def taken(self, pattern):
+    found = list(plain_glob(self, pattern))
+    if pattern.startswith("erase"):
+        (root / "erased/me.txt").write_text(f"{STEMS[0]}.m4a\n")
+        [f.unlink() for f in found]
+    return found
+
+
+Path.glob = taken
+assert dashboard.erased_by("me") == {f"{STEMS[0]}.json"}
+Path.glob = plain_glob
+
+# Erased during the call: nothing of the answer is used, the rest of the batch comes with the next run
+fill(1)
+dashboard.MAX_CHARS = 120_000
+part(1), part(2)
+before = public.read_text()
+
+
+def during(request_, account):
+    request(STEMS[1])
+    return writer(request_, account)
+
+
+dashboard.ask = during
+out = run()
+dashboard.ask = writer
+assert public.read_text() == before and "erased during the call" in out and "divorce" not in out and not (home / "retry.json").exists() and not written("divorce")
+run()
+assert len(asked) == 2 and "divorce" not in asked[1] and tasks_shown() == {"cafetière": "done", "devis": "mine"}
+# Another part, never read: the answer is used
+part(3)
+dashboard.ask = lambda r, a: (request("2026-12-26_12-00-00 1", file="erase-9.json"), writer(r, a))[1]
+run()
+assert "radiateur" in tasks_shown() and len(asked) == 3
+# Asked between two batches of one run: the second one is not sent
+fill(0)
+part(0), part(1)
+dashboard.ask = lambda r, a: (request(STEMS[1]), writer(r, a))[1]
+run()
+dashboard.ask = writer
+later_runs()
+assert len(asked) == 1 and titles() == ["cafetière"]
+
+# A file empty, cut, or cut together with others: the board and the decisions are there, one batch at most is read again
+FILES = ["tail.json", "dashboard.json", "processed.json", "batches.json"]
+cuts = {"empty": lambda f: "", "cut": lambda f: f.read_text()[:-3], "zeros": lambda f: "\0" * 40, "other": lambda f: "3"}
+for how, broken in [*((h, (f,)) for h in cuts for f in FILES), *(("cut", c) for n in (2, 3, 4) for c in itertools.combinations(FILES, n))]:
+    for gone in range(4):  # then the erasure of a part read before the damage
+        fill()
+        dashboard_was = shown()["projects"]
+        for f in broken:
+            (home / f).write_text(cuts[how](home / f))
+        out = later_runs()
+        assert tasks_shown() == WHOLE and titles() == sorted(W4) and len(asked) == ("dashboard.json" in broken), (how, broken, len(asked), tasks_shown())
+        assert len(shown()["projects"][0]["episodes"]) == 4 and shown()["heard"] == ["act0", "act1"] and not any(w in out for w in W4)
+        assert all((home / f"{f}.damaged").exists() for f in broken if f != "tail.json") and len(seen_now()) == 4
+        request(STEMS[gone])
+        later_runs()
+        left = {w: l for w, l in WHOLE.items() if w != W4[gone]}
+        assert not written(W4[gone]) and tasks_shown() == left and titles() == sorted(left), (how, broken, gone, written(W4[gone]), tasks_shown(), titles())
+# The next part comes after the damage: one call for it, one at most for what is read again
+for how, f in itertools.product(cuts, FILES):
+    fill(3)
+    (home / f).write_text(cuts[how](home / f))
+    part(3)
+    later_runs()
+    assert tasks_shown() == WHOLE and titles() == sorted(W4) and len(asked) == 1 + (f == "dashboard.json"), (how, f, len(asked))
+# Erased together with the damage, before anything was read again; and with the latest version of history/ cut too
+for gone in range(4):
+    for deep in (False, True):
+        fill()
+        (home / "dashboard.json").write_text("{")
+        if deep:
+            max((home / "history").iterdir()).write_text("{")
+        request(STEMS[gone])
+        later_runs()
+        left = {w: l for w, l in WHOLE.items() if w != W4[gone]}
+        assert not written(W4[gone]) and tasks_shown() == left and titles() == sorted(left), (gone, deep)
+# Damaged twice, then erased
+fill()
+for _ in range(2):
+    (home / "dashboard.json").write_text("")
+    later_runs()
+assert len(asked) == 2 and tasks_shown() == WHOLE
+request(STEMS[3])
+later_runs()
+assert not written("radiateur") and len(asked) == 2
+# After an erasure that emptied the log, the last version is the board
+fill(1)
+request(STEMS[0])
+later_runs()
+(home / "dashboard.json").write_text("")
+later_runs()
+assert shown()["projects"][0]["id"] == "shop" and asked == []
+# The first day: nothing read yet, or one batch on an empty board
+for count in (0, 1):
+    fill(0)
+    (home / "dashboard.json").unlink(), public.unlink()
+    if count:
+        dashboard.ask = lambda r, a: (clock.append(clock[0]), writer(r, a), (EMPTY | {"projects": [{"id": "shop", "name": "Shop", "state": "", "health": "on", "blocker": None}]}, {}))[2]
+        part(0)
+        run()
+    (home / "dashboard.json").write_text("{")
+    later_runs()
+    assert len(shown()["projects"]) == count and len(asked) == 2 * count
+dashboard.ask = writer
+
+# Neither a file nor its copy: no call, one line, nothing overwritten, for as long as it takes
+state = lambda: {f: f.read_bytes() for f in [*home.rglob("*"), *box.iterdir()] if f.is_file()}
+for lost in ("processed.json", "batches.json", "dashboard.json"):
+    fill()
+    part(3)
+    transcript("new.json", json.dumps(good))
+    for f in [home / lost, home / f"{lost}.copy"] if lost != "dashboard.json" else [home / lost, *(home / "history").iterdir()]:
+        f.write_text("{")
+    send(act(9, "2026-12-26T11:00:00", "done", "Penser au devis"))
+    kept = state()
+    for _ in range(3):
+        try:
+            dashboard.main()
+            raise AssertionError("must stop")
+        except SystemExit as e:
+            assert lost in str(e) and "\n" not in str(e)
+    assert state() == kept and asked == [], lost
+# An install from before the copies: they appear, nothing else changes; without them a cut file stops everything
+fill()
+[f.unlink() for f in home.glob("*.copy")]
+kept = state()
+assert run() == "" and {f: b for f, b in state().items() if f.suffix != ".copy"} == kept and len(list(home.glob("*.copy"))) == 2
+
+stops = (SystemExit, OSError)
+# Whatever is not written after the call: a pause (2, 10, 30, 60), then the same board, each thing once
+plain_save = dashboard.save
+for what in ("history", "batches.json", "batches.json.copy", "dashboard.json", "public", "processed.json", "processed.json.copy", "tail.json"):
+    fill(3)
+    part(3)
+    is_it = lambda p: p == public if what == "public" else p.parent.name == "history" if what == "history" else p == home / what
+
+    def full(path, value):
+        if is_it(path):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        plain_save(path, value)
+    calls, dashboard.save = asked, full
+    at = attempts(170)
+    dashboard.save = plain_save
+    # What a run needs before the call fails there: it is not paid again. tail.json is safe to lose.
+    assert at == ([0, 2, 12, 42, 102, 162] if what in ("history", "batches.json", "dashboard.json", "public", "processed.json") else [0]), (what, at)
+    clock[0] += 3600
+    later_runs()
+    assert tasks_shown() == WHOLE and titles() == sorted(W4) and not (home / "retry.json").exists(), (what, titles())
+# The pause itself cannot be written: no call. The machine goes off during the call: a pause
+fill(3)
+part(3)
+is_it = lambda p: p == home / "retry.json"
+dashboard.save = full
+later_runs()
+dashboard.save = plain_save
+assert asked == []
+
+
+stops = SystemExit
+
+
+class Off(BaseException):
+    pass
+
+
+def off(request, account):
+    asked.append(request)
+    raise Off
+
+
+dashboard.ask, calls = off, asked
+for _ in range(3):
+    try:
+        dashboard.main()
+    except Off:
+        pass
+assert len(asked) == 1 and json.loads((home / "retry.json").read_text())["failures"] == 1
+dashboard.ask = writer
+later_runs()
+assert tasks_shown() == WHOLE
+
+# The power goes at any change on the disk, during a batch, an erasure or a repair: the next runs finish, each thing once
+plain = {(o, n): getattr(o, n) for o, n in ((Path, "replace"), (Path, "unlink"), (os, "fsync"))}
+
+
+def cut_at(k):
+    left = [k]
+
+    def dying(f):
+        def call(*a, **kw):
+            left[0] -= 1
+            if left[0] < 0:
+                raise Off
+            return f(*a, **kw)
+        return call
+    for (o, n), f in plain.items():
+        setattr(o, n, dying(f))
+    try:
+        run()
+    except Off:
+        return True
+    finally:
+        for (o, n), f in plain.items():
+            setattr(o, n, f)
+
+
+for case in ("batch", "erasure", "repair", "both"):
+    for k in itertools.count():
+        fill(3)
+        part(3)
+        if case in ("repair", "both"):
+            (home / "dashboard.json").write_text("{")
+        if case in ("erasure", "both"):
+            request(STEMS[1])
+        cut = cut_at(k)
+        clock[0] += 3600
+        later_runs()
+        left = {w: l for w, l in WHOLE.items() if w != "divorce" or case in ("batch", "repair")}
+        assert tasks_shown() == left and titles() == sorted(left) and len(seen_now()) == len(left), (case, k, tasks_shown(), titles())
+        assert (not written("divorce")) == ("divorce" not in left), (case, k, written("divorce"))
+        if not cut:
+            break
+    assert k > 10, (case, k)
+
+# A second part erased while the first erasure is made good: it is in no batch, but the acts still hold its words
+def second(case, k=None):
+    """Part 0 erased, then part 1 before it is read again: during the call, or while Claude cannot be reached."""
+    fill(3)
+    for i in (1, 2):  # the names are really said: a name written nowhere is forgotten at the first erasure
+        transcript(f"{STEMS[i]}.json", (place / f"{STEMS[i]}.json").read_text().replace(W4[i], f"Monsieur {W4[i]}"))
+    ids = {x["what"]: x["id"] for x in shown()["projects"][0]["mine"]}
+    send(*({"id": f"name-{i}", "at": "2026-12-26T11:00:00+01:00", "set": "name", "from": f"Monsieur {W4[i]}", "to": to} for i, to in ((1, "Paul"), (2, "Jean"))),
+         act(5, "2026-12-26T11:00:00", "done", "Penser au devis", ids["Penser au devis"], {"date": "2026-12-26", "time": "09:32:00"}))
+    run()
+    dashboard.MAX_CHARS = 120_000
+    request(STEMS[0])
+
+    def ask(r, a):
+        request(STEMS[1], file="erase-2.json")
+        if case == "offline":
+            raise SystemExit("offline")
+        return writer(r, a)
+    dashboard.ask = ask
+    run()
+    dashboard.ask = writer
+    assert (box / "erase-2.json").exists() and [a["to"] for a in dashboard.read_acts(home) if a["set"] == "name"] == ["Paul", "Jean"]
+    clock[0] += 3600
+    (home / "bad-acts").mkdir(exist_ok=True), (home / "bad-acts/x").write_text("divorce")
+    n, cut = len(asked), k is not None and cut_at(k)
+    clock[0] += 3600
+    later_runs()
+    part(3)
+    later_runs()
+    assert not written("divorce") and not any("divorce" in r for r in asked[n:]), (case, k, written("divorce"))
+    assert tasks_shown() == {"devis": "done", "radiateur": "mine"} and titles() == ["devis", "radiateur"], (case, k, tasks_shown())
+    assert {"act1", "act5", "name-1"} <= set(shown()["heard"]) and [a["to"] for a in dashboard.read_acts(home) if a["set"] == "name"] == ["Jean"]
+    return cut
+
+
+for case in ("during", "offline"):
+    second(case)
+    for k in itertools.count():
+        if not second(case, k):
+            break
+    assert k > 10, (case, k)
+# Judged once for each erasure, not at every run: it can read a year of transcripts
+plain_forget, judged = dashboard.forget, []
+dashboard.forget = lambda *a: judged.append(1) or plain_forget(*a)
+later_runs()
+assert judged == []
+for damage in ("", "{", "3"):  # safe to lose
+    (home / "forgotten.json").write_text(damage)
+    later_runs()
+    assert len(judged) == 1 and not written("divorce")
+    judged.clear()
+dashboard.forget = plain_forget
+# Words an earlier version left there: gone at the first run, without a call
+(home / "forgotten.json").unlink()
+dashboard.write_acts(home, [act(8, "2026-12-26T11:00:00", "refused", "Penser au divorce", None, {"date": "2026-12-26", "time": "09:17:00"})], "a")
+asked.clear()
+run()
+assert not written("divorce") and asked == [] and "act8" in shown()["heard"]
+
+# A file that cannot be written leaves the old one, and no words in a .tmp
+plain_fsync = os.fsync
+os.fsync = lambda fd: (_ for _ in ()).throw(OSError(errno.ENOSPC, "No space left on device"))
+try:
+    dashboard.save(home / "dashboard.json", {"secret": 1})
+    raise AssertionError("must fail")
+except OSError:
+    pass
+os.fsync = plain_fsync
+assert not list(home.glob("*.tmp")) and "secret" not in (home / "dashboard.json").read_text()
 print("OK")

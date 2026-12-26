@@ -360,7 +360,7 @@ class FakeDb:
             rows = [(*k, min(v), 20.0 * len(v)) for k, v in found.items()]
         elif "speaker, text, file" in sql:
             rows = [(f"{start:%H:%M:%S}", who, text, file) for file, start, who, text in sorted(self.segments, key=lambda s: s[1])
-                    if file.startswith(params[0] + "/") and params[1] <= start < params[2]]
+                    if file.startswith(params[0] + "/") and params[1] <= start < params[2] and not ("file <> ALL(%s" in sql and file in params[3])]
         elif "FROM files" in sql:
             mine = [f for f in self.files if f[0].split("/")[0] == params["who"]]
             rows = [(*f, f[0] in self.spoken) for f in mine]
@@ -424,6 +424,47 @@ with tempfile.TemporaryDirectory() as t:
         {"day": "2026-12-25", "speech_seconds": 0, "recorded_seconds": 0, "cover": [["09:00", "09:15", "waiting"]]},
         {"day": "2026-12-24", "speech_seconds": 0, "recorded_seconds": 0, "cover": [["09:00", "09:15", "waiting"]]},
         {"day": "2026-12-23", "speech_seconds": 0, "recorded_seconds": 900, "cover": [["09:00", "09:15", "quiet"]]}], d["silent_days"]
+    # Erased, but the transcriber is busy: the request is enough, the transcript is still there. No "missing" part for it.
+    FakeDb.segments = [(f"me/{A} {n}.json", at(t), "me", text) for n, t, text in ((1, "08:02", "un"), (2, "08:17", "deux"), (7, "09:32", "sept"))]
+    texts = lambda: " ".join(t[2] for t in ask(app_api.day, date="2026-12-22")["turns"])
+    assert texts() == "un deux sept"
+    gaps = rag.scan_uploads("me")
+    for top in ("inbox", "inbox/me"):  # the default owner has both
+        put(f"{top}/erase-1.json", json.dumps({"names": [f"{A} 2.m4a", f"x/{A} 1.m4a", None, "../bob"]}))
+        assert rag.hidden() == [f"me/{A} 2.json"] and texts() == "un sept"
+        assert ask(app_api.days)["days"][0]["cover"][:2] == [["08:02", "08:17", "voice"], ["08:17", "08:32", "off"]]
+        assert ask(app_api.days)["upload_problems"] == gaps
+        assert (rag.owner.set("bob"), rag.hidden())[1] == []
+        for bad in ("{ cut", "[]", '{"names": 3}', "[" * 100_000):
+            put(f"{top}/erase-1.json", bad)
+            assert texts() == "un deux sept", bad[:20]
+        (data / top / "erase-1.json").unlink()
+    # Taken by the transcriber between the two readings: in its list by then.
+    put("inbox/erase-1.json", json.dumps({"names": [f"{A} 2.m4a"]}))
+    plain_glob = Path.glob
+
+    def taken(self, pattern):
+        found = list(plain_glob(self, pattern))
+        for f in found:
+            put("erased/me.txt", f"{A} 2.m4a\n"), f.unlink()
+        return found
+    Path.glob = taken
+    rag.owner.set("me")
+    got, Path.glob = rag.hidden(), plain_glob
+    assert got == [f"me/{A} 2.json"] == rag.hidden()
+
+    class Asked(FakeDb):
+        """Whatever reads what was said leaves it out. (The real queries: test_scale.py.)"""
+        def execute(self, sql, params=()):
+            if re.search(r"FROM (segments|passages)", sql) and "DISTINCT file" not in sql:
+                hides.append("<> ALL(%" in sql and [f"me/{A} 2.json"] in list(params.values() if isinstance(params, dict) else params))
+            return type("Rows", (list,), {"fetchall": lambda _: []})()
+    hides, rag.db, rag.encode = [], Asked, lambda texts: [[1.0]] * len(texts)
+    rag.search("devis"), rag.transcript("2026-12-22", "2026-12-22"), rag.days()
+    app_api.day(type("Request", (), {"path_params": {"date": "2026-12-22"}})), app_api.search(type("Request", (), {"query_params": {"q": "devis"}}))
+    assert hides == [True] * 5, hides
+    rag.db, rag.encode, FakeDb.segments = FakeDb, real_encode, []
+    (data / "erased/me.txt").unlink()
     # Someone else sees none of it, not even the top of the inbox.
     read_part("bob", "2026-12-22_07-00-00", at("07:00"), 600, False)
     d = ask(app_api.days, "bob")
