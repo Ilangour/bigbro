@@ -1,4 +1,5 @@
 """Tests speaker assignment: python test_assign.py"""
+import json
 import os
 import tempfile
 from datetime import datetime
@@ -141,6 +142,36 @@ with tempfile.TemporaryDirectory() as d:  # part 1 already transcribed: its real
     os.utime(batch, (datetime(2026, 12, 14, 15, 7, 58).timestamp(),) * 2)  # 12 min before: not held
     assert started_at(late, Path(d), 794).strftime("%H:%M:%S") == "15:06:39"
 print("ok chunk times")
+
+# The hour the phone writes in the file (mvhd box): a part sent late keeps its own, a paused memo is dated as before
+def m4a(made, version=0):
+    made = int(made.timestamp()) + 2082844800 if made else 0
+    return b"audio" * 9 + b"moov\0\0\0\x6cmvhd" + bytes([version, 0, 0, 0]) + made.to_bytes(8 if version else 4, "big") * 2 + bytes(80)
+with tempfile.TemporaryDirectory() as d:
+    at = lambda day, h, m: datetime(2026, 12, day, h, m)
+    f = Path(d) / "2026-12-25_21-00-00 4.m4a"  # spoken from 21:45 to 21:58
+    (Path(d) / "2026-12-25_21-00-00 3.json").write_text(json.dumps({"started_at": "2026-12-25T21:30:00", "audio_seconds": 900}))
+    def dated(data, arrived):
+        f.write_bytes(data)
+        os.utime(f, (arrived.timestamp(),) * 2)
+        return started_at(f, Path(d), 780)
+    morning, end, spoken, by_arrival = at(26, 8, 2), at(25, 21, 58), at(25, 21, 45), at(26, 7, 49)
+    assert dated(m4a(end), end) == spoken
+    assert dated(m4a(end), morning) == spoken       # alone, the next day
+    (Path(d) / "2026-12-25_21-00-00 4.json").write_text(json.dumps({"started_at": "2026-12-25T21:45:00", "audio_seconds": 780}))
+    assert dated(m4a(end), morning) == spoken       # the same, sent again
+    assert dated(m4a(end, 1), morning) == spoken and dated(m4a(spoken, 1), morning) == spoken
+    assert dated(m4a(spoken), morning) == spoken    # the hour of the start instead
+    paused = at(25, 23, 18)                         # 1 h 20 of pause
+    for data in (m4a(paused), m4a(paused, 1), b"x"):
+        assert dated(data, paused) == at(25, 23, 5)
+    whole = m4a(end)
+    cut = whole.index(b"mvhd") + 4
+    for data in (b"", b"no box" * 99, m4a(None), m4a(None, 1), whole[:cut], whole[:cut + 1], whole[:cut + 6], m4a(at(1, 9, 0))):
+        assert dated(data, morning) == by_arrival, data
+    from transcriber import on_time
+    assert on_time(f, datetime.min, 780) is False and on_time(Path(d) / "gone.m4a", spoken, 780) is False
+print("ok late parts")
 
 # Diarization on speech only: intervals and time mapping back to the file
 from transcriber import speech_spans, to_file_time

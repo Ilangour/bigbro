@@ -204,7 +204,8 @@ def started_at(path, out=None, seconds=None):
     """Start time deduced from the name, else None.
     "2026-12-08_09-08-36 15.m4a" = 15th part of a split recording: its start + 14 parts, unless
     it arrived later than that (given its length in `seconds`): the recording was paused (a call,
-    lunch: 1 h 20 on 14/12), so the part ended when it arrived. Local time, as in the name (TZ)."""
+    lunch: 1 h 20 on 14/12), so the part ended when it arrived; or it was only sent late, and the hour inside
+    the file says so. Local time, as in the name (TZ)."""
     try:
         start = datetime.strptime(path.stem[:19], "%Y-%m-%d_%H-%M-%S")
     except ValueError:
@@ -220,11 +221,26 @@ def started_at(path, out=None, seconds=None):
             earliest = max(earliest, datetime.fromisoformat(prev["started_at"]) + timedelta(seconds=prev["audio_seconds"]))
         except (OSError, ValueError, KeyError, TypeError):
             pass
-    if seconds is None or held_back(path, DONE / out.name):
+    if seconds is None or on_time(path, earliest, seconds) or held_back(path, DONE / out.name):
         return earliest
-    # ponytail: a short upload delay still dates the part late by it (seen: a few minutes);
-    # the app will name each part with its real start time
+    # ponytail: without a known hour in the file, a short upload delay still dates the part late by it (seen: a few
+    # minutes); an iPhone may write another one: read a real file of its own
     return max(earliest, datetime.fromtimestamp(path.stat().st_mtime) - timedelta(seconds=seconds))
+
+
+def on_time(path, start, seconds):
+    """True if the hour the phone wrote in the file agrees with this start: no pause, whenever it arrived. It is the
+    creation time of the mvhd box, in UTC: the end of the part on Android; its start is accepted too."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, path.stat().st_size - 2_000_000))  # written last
+            _, found, box = f.read().rpartition(b"mvhd")
+        if not found:
+            return False
+        made = int.from_bytes(box[4:12] if box[0] else box[4:8], "big") - 2082844800  # seconds since 1904
+        return any(abs(made - start.timestamp() - late) < 120 for late in (0, seconds))
+    except (OSError, IndexError, ValueError, OverflowError):  # cut file, year without a timestamp
+        return False
 
 
 def held_back(path, done):
