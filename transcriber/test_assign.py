@@ -185,20 +185,24 @@ print("ok truth")
 # One folder per owner; files at the top of the inbox and of older installs belong to DEFAULT_OWNER
 from pathlib import Path
 import transcriber as t
-with tempfile.TemporaryDirectory() as d:
-    d = Path(d)
-    t.INBOX, t.OUT, t.DONE, t.FAILED, t.VOICES = (d / n for n in ("inbox", "transcripts", "done", "failed", "voices"))
-    t.DEFAULT_OWNER = "leo"
-    for f in ("inbox/a.m4a", "inbox/.tmp.m4a", "inbox/note.txt", "inbox/bob/b.m4a", "inbox/Bad Name/c.m4a",
-              "transcripts/a.json", "done/a.m4a", "voices/leo/1.m4a", "voices/alice/2.m4a"):
-        (d / f).parent.mkdir(parents=True, exist_ok=True)
-        (d / f).write_bytes(b"x")
-    assert [(o, p.name) for o, p in t.pending()] == [("leo", "a.m4a"), ("bob", "b.m4a")]
-    t.move_to_owner_folders()
-    assert sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "inbox" not in p.parts) == [
-        "done/leo/a.m4a", "transcripts/leo/a.json", "voices/leo/alice/2.m4a", "voices/leo/leo/1.m4a"]
-    t.move_to_owner_folders()  # nothing left to move: unchanged
-    assert (d / "voices/leo/leo/1.m4a").exists() and not (d / "voices/leo/leo/leo").exists()
+glob = Path.glob
+for backwards in (False, True):  # the disk lists a folder in any order
+    Path.glob = lambda *a, **k: iter(sorted(glob(*a, **k), reverse=backwards))
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        t.INBOX, t.OUT, t.DONE, t.FAILED, t.VOICES = (d / n for n in ("inbox", "transcripts", "done", "failed", "voices"))
+        t.DEFAULT_OWNER = "leo"
+        for f in ("inbox/a.m4a", "inbox/.tmp.m4a", "inbox/note.txt", "inbox/bob/b.m4a", "inbox/Bad Name/c.m4a",
+                  "transcripts/a.json", "done/a.m4a", "voices/leo/1.m4a", "voices/alice/2.m4a"):
+            (d / f).parent.mkdir(parents=True, exist_ok=True)
+            (d / f).write_bytes(b"x")
+        assert [(o, p.name) for o, p in t.pending()] == [("leo", "a.m4a"), ("bob", "b.m4a")]
+        t.move_to_owner_folders()
+        assert sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "inbox" not in p.parts) == [
+            "done/leo/a.m4a", "transcripts/leo/a.json", "voices/leo/alice/2.m4a", "voices/leo/leo/1.m4a"]
+        t.move_to_owner_folders()  # nothing left to move: unchanged
+        assert (d / "voices/leo/leo/1.m4a").exists() and not (d / "voices/leo/leo/leo").exists()
+Path.glob = glob
 print("ok owners")
 
 # Choices made in the app: audio deleted 24 h after it was first seen having to leave, unless ticked; erasing on request

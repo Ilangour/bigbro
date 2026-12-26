@@ -315,13 +315,15 @@ def move_to_owner_folders():
         for f in [p for p in top.glob("*") if p.is_file()]:
             (top / DEFAULT_OWNER).mkdir(parents=True, exist_ok=True)
             f.rename(top / DEFAULT_OWNER / f.name)
-    # A voice folder holds audio, an owner folder holds folders. Via a temporary name: the voice
-    # may bear the owner's name (voices/ilan/ -> voices/ilan/ilan/).
-    for name in [p for p in VOICES.glob("*") if p.is_dir() and any(f.suffix.lower() in AUDIO_EXT for f in p.iterdir())]:
-        moving = name.rename(VOICES / f".moving-{name.name}")
+    # A voice folder holds audio, an owner folder holds folders. All leave under a temporary name before the first comes
+    # back: a voice may bear the owner's name (voices/ilan/ -> voices/ilan/ilan/), and must not take the others with it.
+    voices = [p for p in VOICES.glob("*") if p.is_dir() and any(f.suffix.lower() in AUDIO_EXT for f in p.iterdir())]
+    moving = [p.rename(VOICES / f".moving-{p.name.removeprefix('.moving-')}") for p in voices]  # already so: a cut run
+    for p in moving:
+        name = p.name.removeprefix(".moving-")
         (VOICES / DEFAULT_OWNER).mkdir(parents=True, exist_ok=True)
-        moving.rename(VOICES / DEFAULT_OWNER / name.name)
-        log.info("Moved voice %s to voices/%s/", name.name, DEFAULT_OWNER)
+        p.rename(VOICES / DEFAULT_OWNER / name)
+        log.info("Moved voice %s to voices/%s/", name, DEFAULT_OWNER)
 
 
 # --- What each person asks from the app: which audio to keep, what to erase -----------------
