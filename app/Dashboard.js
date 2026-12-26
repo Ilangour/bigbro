@@ -2,7 +2,7 @@
 // to the inbox; the last copy received stays on the phone, so it also opens without the network.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AccessibilityInfo, Animated, AppState, BackHandler, Image, Keyboard, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
+  AccessibilityInfo, Animated, AppState, BackHandler, Image, Keyboard, Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
 } from 'react-native';
 import { Directory, File } from 'expo-file-system';
 import { accountDir } from './account';
@@ -324,7 +324,7 @@ function Correct({ t, p, save, onClose }) {
       </View>
       <View style={s.otherDay}>
         <Text style={s.meta}>Autre date</Text>
-        <TextInput ref={field} defaultValue={start.other} onChangeText={setOther} placeholder="ex. 12/01" placeholderTextColor={C.dim} style={[s.search, s.dayField]} keyboardType="numbers-and-punctuation" maxLength={10}
+        <TextInput ref={field} defaultValue={start.other} onChangeText={setOther} placeholder="ex. 12/01" placeholderTextColor={C.dim} selectTextOnFocus style={[s.search, s.dayField]} keyboardType="numbers-and-punctuation" maxLength={10}
           autoCorrect={false} returnKeyType="done" cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Autre date, le jour puis le mois" />
         <Text style={[s.meta, s.shrink, wrong && s.wrong]} accessibilityLiveRegion="polite">{due && other.trim() ? dueLabel(due) : wrong && other.trim().length > 4 ? 'Cette date n’existe pas.' : ''}</Text>
       </View>
@@ -694,6 +694,24 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
     places.set(at.current.place, y);
     if (Math.abs(y - wanted.current) < 1) wanted.current = null;
   };
+  // Android draws the keyboard over the page (iOS: automaticallyAdjustKeyboardInsets): makes room under it, and brings
+  // a field it would hide near the top, with what follows it.
+  const [covered, setCovered] = useState(0);
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    const subs = [
+      Keyboard.addListener('keyboardDidShow', ({ endCoordinates: { height, screenY } }) => {
+        setCovered(height);
+        TextInput.State.currentlyFocusedInput()?.measureInWindow((x, y, w, h) => {
+          if (y + h < screenY - 24) return;
+          wanted.current = (places.get(at.current.place) ?? 0) + y - 120;
+          scroll.current?.scrollTo({ y: wanted.current }); // and again once the page has grown
+        });
+      }),
+      Keyboard.addListener('keyboardDidHide', () => setCovered(0)),
+    ];
+    return () => subs.forEach((x) => x.remove());
+  }, []);
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (!trail.length) return false;
@@ -710,7 +728,7 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
 
   return (
     <View style={s.flex}>
-      <ScrollView ref={scroll} style={s.flex} contentContainerStyle={[s.content, page && s.page]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
+      <ScrollView ref={scroll} style={s.flex} contentContainerStyle={[s.content, page && s.page, covered > 0 && { paddingBottom: covered + 24 }]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
         onScroll={onScroll} onMomentumScrollEnd={onScroll} scrollEventThrottle={16} onContentSizeChange={onGrown} onScrollBeginDrag={() => { wanted.current = null; }}
         accessibilityElementsHidden={!!day} importantForAccessibility={day ? 'no-hide-descendants' : 'auto'}
         refreshControl={<RefreshControl refreshing={(loading && !!data) || (pulled && api.loading)} onRefresh={() => { setPulled(true); load(); api.load(); }} tintColor={C.dim} colors={[C.text]} progressBackgroundColor={C.raised} />}>

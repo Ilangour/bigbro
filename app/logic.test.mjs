@@ -131,6 +131,8 @@ test('due dates in words, around midnight and the new year', () => {
   assert.deepEqual(['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-05'].map((d) => dueLabel(d, now)),
     ['En retard de 2 jours', 'En retard de 1 jour', 'Aujourd’hui', 'Demain', 'Mardi 5 janv.']);
   assert.equal(dueLabel('2026-12-31', new Date(2026, 11, 31, 0, 0)), 'Aujourd’hui');
+  assert.equal(dueLabel('2027-12-24', new Date(2026, 11, 26)), 'Vendredi 24 déc. 2027'); // "24/12" typed two days late
+  assert.equal(dueShort({ due_on: '2027-12-24' }, new Date(2026, 11, 26)).text, '24 déc. 2027');
   assert.equal(daysTo('2027-03-29', new Date(2027, 2, 27, 23)), 2); // the clocks change in between
   assert.deepEqual(['2026-02-31', '2026-13-05', 'mardi', '', null, undefined].map((d) => daysTo(d, now)), [null, null, null, null, null, null]);
 });
