@@ -5,11 +5,14 @@ Each user (owner) has their own folder everywhere: inbox/<owner>/ (where their l
 upload, webdav/httpd.conf), transcripts/<owner>/, done/<owner>/, failed/<owner>/ and
 voices/<owner>/<name>/. Files at the top of inbox/ belong to DEFAULT_OWNER (the single-user
 login of earlier installs)."""
+import errno
 import json
 import logging
 import os
 import re
 import shutil
+import signal
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -21,6 +24,9 @@ DEFAULT_OWNER = os.environ.get("DEFAULT_OWNER", "me")
 OWNER = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")  # same rule as infra/compose/add-user.sh
 # ponytail: cosine similarity threshold set by hand; recalibrate on real days.
 VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", "0.6"))
+# Two known voices closer than this to the same speaker: no name rather than a wrong one.
+VOICE_MARGIN = float(os.environ.get("VOICE_MARGIN", "0.10"))
+UNHEARD_S = 3.0  # speech without any word for longer than this is reported (the filter bridges 2 s silences)
 # Sensitivity of the Silero silence filter (faster-whisper default 0.5): lower = keeps faint voices
 # (phone in a pocket, low voice), at the cost of a few possible hallucinations on noise.
 VAD_THRESHOLD = float(os.environ.get("VAD_THRESHOLD", "0.35"))
@@ -38,6 +44,9 @@ POLL_S = 30
 SPLIT_S = int(os.environ.get("SPLIT_S", 900))  # duration of one part: PART_S in app/logic.js, Audio Memos "Split" setting
 TICK_S = 24 * 3600  # time left to tick the recordings to keep, once transcribed
 PART_NAME = re.compile(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d \d{1,4}\.m4a")  # partName in app/logic.js
+MAX_ATTEMPTS = 3  # a recording that stops the process (memory limit) this many times is set aside
+PASSING = {errno.ENOSPC, errno.EDQUOT, errno.EIO}  # the disk's fault, not the recording's: tried again later
+MIN_FREE = 50_000_000  # bytes: below, no hours of computing for a transcript that could not be written
 STABLE_S = 30  # Apache shows a file only once fully received (webdav/httpd.conf): a short margin is enough
 
 log = logging.getLogger("transcriber")
@@ -46,8 +55,9 @@ log = logging.getLogger("transcriber")
 def assign_speakers(segments, turns):
     """Gives each segment the speaker whose speech turns (start, end, speaker) overlap its
     interval the most; None if there is no overlap."""
-    # ponytail: a single speaker per Whisper segment (up to ~30 s). If two people answer each
-    # other within one segment, switch to word_timestamps=True and assign per word.
+    # ponytail: a single speaker per Whisper segment (up to ~30 s). Splitting where the
+    # voice changes was tried on 25/12 with the word times of transcribe(): 6 segments in 40 min, and
+    # "true spk." cannot judge it, the corrections holding one speaker per segment too.
     for seg in segments:
         overlap = {}
         for start, end, speaker in turns:
@@ -58,20 +68,32 @@ def assign_speakers(segments, turns):
     return segments
 
 
-def name_speakers(labels, embeddings, voices, threshold):
-    """For each speaker in the file, the closest known voice (cosine similarity) if it
-    reaches the threshold. Returns {label: (name or None, similarity or None)}."""
+def unheard(heard, words, longest=UNHEARD_S):
+    """Parts of the voice filter's intervals (start, end) without any word (start, end) for longer
+    than `longest` seconds: speech probably too far or too low to be written."""
+    gaps = []
+    for start, end in heard:
+        t = start
+        for a, b in sorted(w for w in words if w[1] > start and w[0] < end) + [(end, end)]:
+            if a - t > longest:
+                gaps.append([round(t, 2), round(a, 2)])
+            t = max(t, b)
+    return gaps
+
+
+def name_speakers(labels, embeddings, voices, threshold, margin=0.0):
+    """For each speaker in the file, the closest known voice (cosine similarity) if it reaches the
+    threshold and the second one is not within the margin. Returns {label: (name or None,
+    similarity or None, [(similarity, voice), ...] from the closest)}."""
     import numpy as np
     names = {}
     for label, emb in zip(labels, embeddings):
-        best, sim = None, None
+        close = []
         if not np.isnan(emb).any():
             emb = emb / np.linalg.norm(emb)
-            for name, ref in voices.items():
-                s = float(emb @ ref)
-                if sim is None or s > sim:
-                    best, sim = name, s
-        names[label] = (best if sim is not None and sim >= threshold else None, sim)
+            close = sorted(((float(emb @ ref), name) for name, ref in voices.items()), reverse=True)
+        sure = close and close[0][0] >= threshold and (len(close) < 2 or close[0][0] - close[1][0] >= margin)
+        names[label] = (close[0][1] if sure else None, close[0][0] if close else None, close)
     return names
 
 
@@ -118,7 +140,11 @@ def load_voices(diarizer, folder):
         for f in sorted(folder.iterdir()):
             if f.suffix.lower() not in AUDIO_EXT:
                 continue
-            out = diarize(diarizer, decode_audio(str(f), sampling_rate=16000))
+            try:
+                out = diarize(diarizer, decode_audio(str(f), sampling_rate=16000))
+            except Exception:  # one bad sample must not stop the recordings
+                log.exception("Voice sample skipped: %s", f)
+                continue
             labels = out.speaker_diarization.labels()
             if labels:
                 top = out.speaker_diarization.chart()[0][0]
@@ -277,12 +303,19 @@ def upload_folder(owner):
 
 
 def write(path, text):
-    """Only if it changed, and never half-written."""
+    """Only if it changed, and never half-written, even if the power goes."""
     if path.exists() and path.read_text() == text:
         return
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text)
-    tmp.replace(path)
+    tmp = path.with_name("write.tmp")  # not longer than the name itself, which may be at the limit
+    try:
+        with open(tmp, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def names_in(kind, owner):
@@ -392,41 +425,91 @@ def tidy():
             log.exception("Could not apply the choices of %s", owner)
             complete = False
     if complete:  # else the previous list stays
-        write(DATA / "backup-exclude.txt", "".join(f"{line}\n" for line in out))
+        try:
+            write(DATA / "backup-exclude.txt", "".join(f"{line}\n" for line in out))
+        except OSError:  # disk full: next round
+            log.exception("Could not write what the backup leaves out")
+
+
+def transcribe(whisper, audio, chunks):
+    """Whisper's segments on the speech chunks of the voice filter, with "words" [(start, end)].
+    Same text as whisper.transcribe(vad_filter=True). Its word_timestamps=True is not used: it also
+    moves the 30 s window to the last word, which changes the text. The words are aligned afterwards,
+    on what the encoder computed for the same window."""
+    from itertools import groupby
+    import numpy as np
+    from faster_whisper.tokenizer import Tokenizer
+    from faster_whisper.transcribe import SpeechTimestampsMap
+    from faster_whisper.vad import collect_chunks
+
+    speech = np.concatenate(collect_chunks(audio, chunks)[0])
+    encoded = None
+
+    def encode(features):
+        nonlocal encoded
+        encoded = type(whisper).encode(whisper, features)
+        return encoded
+    whisper.encode = encode
+    # condition_on_previous_text=False avoids "Merci. Merci. Merci." loops.
+    # No hotwords: on noisy speech Whisper copied the name list in a loop (bench 13/12: 38 repeats with, 0 without)
+    found, info = whisper.transcribe(speech, language="fr", condition_on_previous_text=False)
+    tokenizer = Tokenizer(whisper.hf_tokenizer, whisper.model.is_multilingual, task="transcribe", language="fr")
+    options, in_file = info.transcription_options, SpeechTimestampsMap(chunks, 16000)
+    segments, last = [], 0.0
+    for seek, window in groupby(found, key=lambda s: s.seek):  # lazy: `encoded` is this window's
+        features, window = encoded, list(window)
+        aligned = [{"seek": seek, "start": s.start, "end": s.end, "tokens": s.tokens} for s in window]
+        frames = min(whisper.feature_extractor.nb_max_frames, len(speech) // whisper.feature_extractor.hop_length - seek)
+        try:
+            last = whisper.add_word_timestamps([aligned], tokenizer, features, frames, options.prepend_punctuations,
+                                               options.append_punctuations, last)
+        except Exception as e:  # e.g. a last window of 10 ms (faster-whisper #1460). Only `unheard` needs the words:
+            # never lose the text for them, not even on a MemoryError
+            log.warning("Words not aligned after %.0f s of speech, segment bounds used (%s)", seek / 100, type(e).__name__)
+        for s, a in zip(window, aligned):
+            if not any(c.isalnum() for c in s.text):  # "..." = noise taken for speech
+                continue
+            start, end = in_file.get_original_time(s.start), in_file.get_original_time(s.end, is_end=True)
+            words = []
+            for w in a.get("words", []):
+                chunk = in_file.get_chunk_index((w["start"] + w["end"]) / 2)
+                words.append((in_file.get_original_time(w["start"], chunk), in_file.get_original_time(w["end"], chunk)))
+            segments.append({"start": round(start, 2), "end": round(end, 2),
+                             "speaker": None, "text": s.text.strip(), "words": words or [(start, end)]})
+    return segments
 
 
 def process(path, whisper, diarizer, voices, out=None):
     out = out or OUT
     import numpy as np
     from faster_whisper import decode_audio
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
 
     import ctranslate2
     ctranslate2.set_random_seed(SEED)
     t0 = time.monotonic()
     audio = decode_audio(str(path), sampling_rate=16000)  # decoded only once, for both models
-    found, info = whisper.transcribe(audio, language="fr", vad_filter=True,
-                                      vad_parameters={"threshold": VAD_THRESHOLD},
-                                      condition_on_previous_text=False)  # avoids "Merci. Merci. Merci." loops
-    # No hotwords: on noisy speech Whisper copied the name list in a loop (bench 13/12: 38 repeats with, 0 without)
-    segments = [{"start": round(s.start, 2), "end": round(s.end, 2), "speaker": None, "text": s.text.strip()}
-                for s in found if any(c.isalnum() for c in s.text)]  # "..." = noise taken for speech
+    seconds = len(audio) / 16000
+    chunks = get_speech_timestamps(audio, VadOptions(threshold=VAD_THRESHOLD))
+    segments = transcribe(whisper, audio, chunks) if chunks else []
+    heard = [(c["start"] / 16000, c["end"] / 16000) for c in chunks]
+    missed = unheard(heard, [w for s in segments for w in s.pop("words")])
     t1 = time.monotonic()
 
     speakers = {}
     if diarizer and segments:
         # Speech as the VAD hears it, not Whisper's segment bounds: a segment can stretch over
         # 18 min of silence ("donc voilà..." 495 -> 1564 s), which made a silent file diarized whole.
-        from faster_whisper.vad import VadOptions, get_speech_timestamps
-        heard = [{"start": v["start"] / 16000, "end": v["end"] / 16000}
-                 for v in get_speech_timestamps(audio, VadOptions(threshold=VAD_THRESHOLD))]
-        spans = speech_spans(heard, info.duration)
+        spans = speech_spans([{"start": a, "end": b} for a, b in heard], seconds)
         speech = np.concatenate([audio[int(a * 16000):int(b * 16000)] for a, b in spans])
         result = diarize(diarizer, speech)
         labels = result.speaker_diarization.labels()
-        names = name_speakers(labels, result.speaker_embeddings, voices, VOICE_THRESHOLD)
+        names = name_speakers(labels, result.speaker_embeddings, voices, VOICE_THRESHOLD, VOICE_MARGIN)
         # Embedding kept in the JSON: lets voices added later be recognised after the fact.
+        # The two closest voices too, named or not: to set VOICE_MARGIN again without the audio.
         speakers = {label: {"name": names[label][0],
                             "similarity": None if names[label][1] is None else round(names[label][1], 3),
+                            "closest": [[name, round(s, 3)] for s, name in names[label][2][:2]],
                             "embedding": [round(float(x), 5) for x in emb]}
                     for label, emb in zip(labels, result.speaker_embeddings)}
         # "exclusive" = no overlapping speakers: meant by pyannote for alignment with a text
@@ -436,32 +519,94 @@ def process(path, whisper, diarizer, voices, out=None):
         assign_speakers(segments, turns)
     t2 = time.monotonic()
 
-    start = started_at(path, out, info.duration)
+    start = started_at(path, out, seconds)
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"{path.stem}.json").write_text(json.dumps({
+    base = start or datetime.min  # undated name: the time shown is the offset in the file
+    write(out / f"{path.stem}.txt", "".join(
+        f"[{base + timedelta(seconds=s['start']):%H:%M:%S}] {s['speaker'] or '?'} : {s['text']}\n" for s in segments))
+    # Last: for the index, the dashboard and expire(), the .json means the transcript is complete.
+    write(out / f"{path.stem}.json", json.dumps({
         "source": path.name,
         "started_at": start.isoformat() if start else None,
-        "audio_seconds": round(info.duration, 2),
+        "audio_seconds": round(seconds, 2),
         "whisper_model": WHISPER_MODEL,
         "diarization_model": DIAR_MODEL if diarizer else None,
         "transcription_seconds": round(t1 - t0, 2),
         "diarization_seconds": round(t2 - t1, 2) if diarizer else None,
         "diarized_audio_seconds": round(len(speech) / 16000, 2) if speakers else None,
         "speakers": speakers,
+        "unheard": missed,  # [[start, end], ...] in seconds: speech heard by the voice filter, not written
+        "unheard_seconds": round(sum(b - a for a, b in missed), 2),
         "segments": segments,
     }, ensure_ascii=False, indent=2))
-    base = start or datetime.min  # undated name: the time shown is the offset in the file
-    (out / f"{path.stem}.txt").write_text("".join(
-        f"[{base + timedelta(seconds=s['start']):%H:%M:%S}] {s['speaker'] or '?'} : {s['text']}\n" for s in segments))
     log.info("%s: %.0f s of audio, transcription %.1f s (x%.2f), diarization %s, %d segments",
-             path.name, info.duration, t1 - t0, (t1 - t0) / max(info.duration, 1e-9),
-             f"{t2 - t1:.1f} s (x{(t2 - t1) / max(info.duration, 1e-9):.2f})" if diarizer else "skipped",
+             path.name, seconds, t1 - t0, (t1 - t0) / max(seconds, 1e-9),
+             f"{t2 - t1:.1f} s (x{(t2 - t1) / max(seconds, 1e-9):.2f})" if diarizer else "skipped",
              len(segments))
+
+
+def read_attempts():
+    """{path in the inbox: times it was started without an end}, kept on disk: the memory limit
+    kills the process without a word."""
+    try:
+        return {k: n for k, n in json.loads((DATA / "attempts.json").read_text()).items() if isinstance(n, int)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def handle(owner, path, attempts, work):
+    """Runs work() on a recording, then files it in done/ or failed/. It stays in the inbox, to be
+    tried again, if the disk is at fault. Deleted only by expire() or erase(), if asked."""
+    key, tried = str(path.relative_to(INBOX)), attempts.get(str(path.relative_to(INBOX)), 0)
+    save = lambda: write(DATA / "attempts.json", json.dumps(attempts))  # ASCII: a name may not be valid UTF-8
+    error = None
+    try:
+        if tried >= MAX_ATTEMPTS:
+            error = f"Set aside: {tried} attempts, none finished (memory limit?)"
+            log.error("%s/%s: %s", owner, path.name, error)
+        else:
+            if shutil.disk_usage(DATA).free < MIN_FREE:
+                raise OSError(errno.ENOSPC, "Almost no space left")
+            attempts[key] = tried + 1
+            save()  # before the work: nothing can be written after a kill
+            try:
+                path.name.encode()  # not UTF-8: no transcript can carry this name, known before hours of work
+                work()
+            except MemoryError:
+                log.exception("Not enough memory for %s/%s (attempt %d)", owner, path.name, tried + 1)
+                return
+            except Exception as e:
+                if isinstance(e, OSError) and e.errno in PASSING:
+                    raise
+                log.exception("Failed on %s/%s", owner, path.name)
+                error = f"{type(e).__name__}: {e}"
+        dest = (FAILED if error else DONE) / owner
+        dest.mkdir(parents=True, exist_ok=True)
+        if error:
+            try:
+                write(dest / f"{path.name}.error.txt", f"{error}\n")
+            except OSError as e:
+                if e.errno in PASSING:
+                    raise
+                log.warning("No .error.txt for %s/%s (%s)", owner, path.name, e.strerror)  # name too long
+        shutil.move(path, dest / path.name)
+        attempts.pop(key, None)
+        save()
+    except (OSError, SystemExit, KeyboardInterrupt) as e:
+        attempts[key] = tried
+        try:
+            save()
+        except OSError:  # needs no space; the counts are still in memory, written at the next attempt
+            (DATA / "attempts.json").unlink(missing_ok=True)
+        if not isinstance(e, OSError):
+            raise
+        log.warning("%s/%s waits, tried again later (%s: %s)", owner, path.name, type(e).__name__, e)
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     os.nice(10)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # docker stop: not an attempt that failed
     move_to_owner_folders()  # first, before the models load: the RAG finds the files at their new place
     from faster_whisper import WhisperModel
     logging.getLogger("httpx").setLevel(logging.WARNING)  # otherwise one line per download request
@@ -471,10 +616,16 @@ def main():
     voices = {}  # owner -> known voices, loaded on their first recording (restart after adding a voice)
     log.info("Watching %s every %d s", INBOX, POLL_S)
 
+    for f in OUT.glob("*/*.tmp"):  # the process was killed while writing: the recording is still in the inbox
+        f.unlink()
+    attempts = read_attempts()
     sizes = {}  # size seen at the previous poll
     while True:
         tidy()
-        for owner, path in pending():
+        for key in [k for k in attempts if not (INBOX / k).exists()]:
+            del attempts[key]
+        # Those that already stopped the process come last: nobody waits for them.
+        for owner, path in sorted(pending(), key=lambda p: attempts.get(str(p[1].relative_to(INBOX)), 0)):
             tidy()  # a part may take minutes: what was asked meanwhile comes first
             if not path.exists():
                 continue
@@ -489,18 +640,12 @@ def main():
             sizes.pop(path)
             if not diarizer:  # no network at startup: try again
                 diarizer = load_diarizer()
-            if diarizer and owner not in voices:
-                voices[owner] = load_voices(diarizer, VOICES / owner)
-            try:
+
+            def work():
+                if diarizer and owner not in voices:
+                    voices[owner] = load_voices(diarizer, VOICES / owner)
                 process(path, whisper, diarizer, voices.get(owner, {}), OUT / owner)
-                dest = DONE / owner
-            except Exception as e:
-                log.exception("Failed on %s/%s", owner, path.name)
-                dest = FAILED / owner
-                dest.mkdir(parents=True, exist_ok=True)
-                (dest / f"{path.name}.error.txt").write_text(f"{type(e).__name__}: {e}\n")
-            dest.mkdir(parents=True, exist_ok=True)
-            shutil.move(path, dest / path.name)  # deleted only by expire() or erase(), if asked
+            handle(owner, path, attempts, work)
         time.sleep(POLL_S)
 
 
