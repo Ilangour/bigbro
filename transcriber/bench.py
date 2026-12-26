@@ -7,10 +7,12 @@ Run from infra/compose, with the working tree's code (the machine should be othe
   docker compose run --rm -v ../../transcriber:/app transcriber python bench.py excerpts
   docker compose run --rm -v ../../transcriber:/app transcriber python bench.py reference [excerpt…]
   docker compose run --rm -v ../../transcriber:/app transcriber python bench.py run "<what changed>" [excerpt…]
-Results are appended to data/bench/results.jsonl (private: data/ is never committed).
+Results are appended to data/bench/results.jsonl (private: data/ is never committed), or to the
+folder BENCH_OUT, with the runs: data/bench can then be mounted read-only.
 Passages corrected by ear with correct.py (data/bench/truth) are the true reference: "true err."
 and "true spk." compare only those, so they also catch errors the reference pipeline makes itself."""
 import json
+import os
 import re
 import sys
 import time
@@ -22,6 +24,7 @@ from pathlib import Path
 import transcriber as t
 
 BENCH = t.DATA / "bench"
+BENCH_OUT = Path(os.environ.get("BENCH_OUT", BENCH))  # runs/ and results.jsonl
 EXCERPTS = {  # name: (recording in data/done, start in seconds); 600 s each
     "calm": ("2026-12-10_08-21-58 01.m4a", 300),        # ~25% speech, 2 voices
     "voices": ("2026-12-10_08-21-58 02.m4a", 0),        # ~85% speech, 4 voices
@@ -125,13 +128,13 @@ def main():
         transcribe_all(BENCH / "reference", sys.argv[2:] or tuple(EXCERPTS))
     elif sys.argv[1] == "run":
         label = sys.argv[2]
-        runs = BENCH / "runs" / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        runs = BENCH_OUT / "runs" / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         t0 = time.monotonic()
         got = transcribe_all(runs, sys.argv[3:] or tuple(EXCERPTS))
         result = {"label": label, "date": datetime.now().isoformat(timespec="seconds"),
                   "total_seconds": round(time.monotonic() - t0), "excerpts": {}}
         print(f"\n{label}\n{'excerpt':8} {'transcr.':>9} {'speakers':>9} {'word err.':>10} {'same speaker':>13} "
-              f"{'repeats':>8} {'longest':>8} {'true err.':>10} {'true spk.':>10}")
+              f"{'repeats':>8} {'longest':>8} {'true err.':>10} {'true spk.':>10} {'unheard':>8}")
         for name, hyp in got.items():
             ref = json.loads((BENCH / "reference" / f"{name}.json").read_text())
             row = {"transcription_s": hyp["transcription_seconds"], "diarization_s": hyp["diarization_seconds"],
@@ -142,12 +145,13 @@ def main():
             truth = BENCH / "truth" / f"{name}.json"
             row["true_wer"], row["true_speaker"] = (against_truth(json.loads(truth.read_text())["segments"], hyp["segments"])
                                                     if truth.exists() else (None, None))
+            row["unheard_s"] = hyp.get("unheard_seconds")  # heard by the voice filter, not written
             pct = lambda x: "-" if x is None else f"{x:.1%}"
             result["excerpts"][name] = row
             print(f"{name:8} {row['transcription_s']:>8.0f}s {row['diarization_s'] or 0:>8.0f}s "
                   f"{row['wer']:>10.1%} {row['same_speaker']:>13.1%} {row['repeats']:>8} {row['longest_s']:>7.0f}s "
-                  f"{pct(row['true_wer']):>10} {pct(row['true_speaker']):>10}")
-        with open(BENCH / "results.jsonl", "a") as f:
+                  f"{pct(row['true_wer']):>10} {pct(row['true_speaker']):>10} {row['unheard_s'] or 0:>7.0f}s")
+        with open(BENCH_OUT / "results.jsonl", "a") as f:
             f.write(json.dumps(result) + "\n")
     else:
         sys.exit(__doc__)

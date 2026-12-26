@@ -4,7 +4,7 @@
 Run every few minutes (see infra/dashboard). When new transcripts are there, asks Claude Code what they
 change (prompt.md) and applies the answer to the dashboard. Claude gets no tools and only returns changes,
 checked here before they are applied. If it fails (no network, usage limit), the transcripts stay pending
-and are taken at the next run.
+and are taken at a later run: 2 minutes after the first failure, then 10, 30 and 60.
 
 Uses the Claude Code installed on this machine: with the account of its owner for their own dashboard,
 with their own for the others, because a Claude subscription is for the person who pays it. They send an
@@ -14,8 +14,8 @@ machine, with claude-login.sh. The text of the transcripts is sent to Anthropic,
   dashboard.py <owner>              process what is new
   dashboard.py <owner> --skip-all   mark every present transcript as processed (existing dashboard)
 """
-import argparse, fcntl, json, os, re, shutil, subprocess, sys, tempfile
-from datetime import datetime, timedelta
+import argparse, fcntl, json, os, re, shutil, subprocess, sys, tempfile, unicodedata
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -25,8 +25,9 @@ MODEL = os.environ.get("DASHBOARD_MODEL", "opus")
 EFFORT = os.environ.get("DASHBOARD_EFFORT", "high")
 MAX_CHARS = 120_000   # of transcript per request; the rest follows in the next one
 KEEP = 300            # earlier versions kept in history/
+WAITS = [2, 10, 30, 60]  # minutes before asking again after 1, 2, 3, 4 or more failures in a row
 COLORS = ["#4ea7c9", "#8f84e0", "#5fb987", "#d49a3c", "#d9779b", "#e08a5b", "#8aa2c2", "#b5b14a", "#5aa9a0", "#a98be0"]
-DAY, HOUR = r"^\d{4}-\d\d-\d\d$", r"^\d\d:\d\d$"
+DAY, HOUR = r"^\d{4}-\d\d-\d\d$", r"^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$"
 
 
 def obj(**props):
@@ -39,15 +40,16 @@ def many(item):
 
 TEXT, FLAG = {"type": "string"}, {"type": "boolean"}
 MAYBE = {"type": ["string", "null"]}
+SOURCE = {"anyOf": [obj(date=TEXT, time=TEXT, text=TEXT), {"type": "null"}]}  # where it was said
 SCHEMA = obj(
     projects=many(obj(id=TEXT, name=TEXT, state=TEXT, health={"enum": ["on", "risk", "off"]}, blocker=MAYBE)),
     discussions=many(obj(id=MAYBE, project=TEXT, date=TEXT, start=TEXT, end=TEXT, kind=TEXT, title=TEXT,
                          people=many(TEXT), block=FLAG, summary=TEXT,
                          excerpt=many(obj(time=TEXT, who=TEXT, text=TEXT)))),
-    todo=many(obj(project=TEXT, what=TEXT, since=TEXT, due=MAYBE)),
-    awaited=many(obj(project=TEXT, who=TEXT, what=TEXT, since=TEXT, due=MAYBE)),
+    todo=many(obj(project=TEXT, what=TEXT, since=TEXT, due=MAYBE, due_on=MAYBE, source=SOURCE)),
+    awaited=many(obj(project=TEXT, who=TEXT, what=TEXT, since=TEXT, due=MAYBE, due_on=MAYBE, source=SOURCE)),
     closed=many(obj(id=TEXT, how={"enum": ["done", "dropped"]})),
-    decisions=many(obj(project=TEXT, date=TEXT, text=TEXT, lean=FLAG)),
+    decisions=many(obj(project=TEXT, date=TEXT, text=TEXT, lean=FLAG, source=SOURCE)),
     settled=many(TEXT),
     private={"type": "integer"},
 )
@@ -66,6 +68,48 @@ def with_ids(board):
         p.setdefault("people", [])
     board["next_id"] = n
     return board
+
+
+def is_day(d):
+    try:
+        return bool(re.fullmatch(DAY, d) and date.fromisoformat(d))
+    except ValueError:  # 2026-02-31
+        return False
+
+
+def words(t):
+    """The words alone: no case, accents, punctuation or hesitations."""
+    plain = "".join(c for c in unicodedata.normalize("NFD", t.casefold().replace("œ", "oe")) if not unicodedata.combining(c))
+    return " " + "".join(f"{w} " for w in re.findall(r"\d+|[^\W\d_]+", plain) if w not in ("euh", "heu", "hum", "hmm"))
+
+
+def said_on(text, day, time, quote):
+    """The day a quote was said, None if it is not in the transcript at that time. `day`: its real day, or the
+    one of its heading, which differ after midnight. The quote may go on over the next lines, or start there.
+    What it leaves out must show ("..."): a "not" dropped in silence would change the meaning."""
+    parts = [w for q in re.split(r"…|\.{3}", quote) if (w := words(q)).strip()]
+    if not parts:
+        return None
+    for piece in re.split(r"^## ", text, flags=re.M)[1:]:
+        head, *lines = piece.splitlines()
+        for i, line in enumerate(lines):
+            if not line.startswith(f"[{time}]"):
+                continue
+            real = head[:10]
+            if time < head[12:17]:  # the part began before midnight
+                real = f"{date.fromisoformat(real) + timedelta(days=1)}"
+            if day not in (real, head[:10]):
+                continue
+            heard = words(" ".join(l.partition(" : ")[2] for l in lines[i:i + 4]))
+            at = 0
+            for w in parts:
+                at = heard.find(w, at)
+                if at < 0:
+                    break
+                at += len(w) - 1
+            else:
+                return real
+    return None
 
 
 def apply(board, change, text, today):
@@ -91,12 +135,16 @@ def apply(board, change, text, today):
         p["health"], p["blocker"] = c["health"], c["blocker"]
 
     def target(x, *days):
+        if not all(is_day(d) and d <= today for d in days):
+            refused.append(f"date {days}")
+            return None
+        if x["project"] == "autre" and "autre" not in projects:  # prompt.md always offers it, a new dashboard has none
+            projects["autre"] = {"id": "autre", "name": "Autre", "color": COLORS[len(projects) % len(COLORS)], "state": "", "health": "on",
+                                 "blocker": None, "people": [], "done": [], **{k: [] for k in LISTS}}
+            board["projects"].append(projects["autre"])
         if x["project"] not in projects:
             refused.append(f"unknown project {x['project']!r}")
-        elif not all(re.fullmatch(DAY, d) and d <= today for d in days):
-            refused.append(f"date {days}")
-        else:
-            return projects[x["project"]]
+        return projects.get(x["project"])
 
     def people(p, names):
         p["people"] += [n for n in dict.fromkeys(names) if n and n not in p["people"]]
@@ -124,27 +172,46 @@ def apply(board, change, text, today):
         else:
             p[name].insert(0, x)
 
+    def extra(x):
+        """The optional fields that hold; a wrong one is dropped, not the entry."""
+        out = {"due": x["due"]} if x.get("due") else {}
+        if day := x.get("due_on"):
+            if is_day(day):  # most often in the future
+                out["due_on"] = day
+            else:
+                refused.append(f"due_on {day!r}")
+        if q := x.get("source"):
+            if day := said_on(text, q["date"], q["time"], q["text"]):
+                out["source"] = {"date": day, "time": q["time"], "text": q["text"].strip()}
+            else:
+                refused.append(f"source {q['date']} {q['time']}")
+        return out
+
     for t in change["todo"]:
         if p := target(t, t["since"]):
-            add(p, "mine", {"what": t["what"].strip(), "since": t["since"], **({"due": t["due"]} if t["due"] else {})}, "what")
+            add(p, "mine", {"what": t["what"].strip(), "since": t["since"], **extra(t)}, "what")
     for t in change["awaited"]:
         if p := target(t, t["since"]):
-            add(p, "theirs", {"from": t["who"].strip() or "?", "what": t["what"].strip(), "since": t["since"], **({"due": t["due"]} if t["due"] else {})}, "what")
+            add(p, "theirs", {"from": t["who"].strip() or "?", "what": t["what"].strip(), "since": t["since"], **extra(t)}, "what")
             people(p, [t["who"].strip()])
     for d in change["decisions"]:
         if p := target(d, d["date"]):
-            add(p, "decisions", {"date": d["date"], "text": d["text"].strip(), **({"lean": True} if d["lean"] else {})}, "text")
+            add(p, "decisions", {"date": d["date"], "text": d["text"].strip(), **({"lean": True} if d["lean"] else {}), **extra(d)}, "text")
 
     for d in change["discussions"]:
-        p = target(d, d["date"])
-        if not p:
-            continue
+        d |= {k: re.sub(r"^(?=\d:)", "0", d[k]) for k in ("start", "end")}  # 9:05
         if not (re.fullmatch(HOUR, d["start"]) and re.fullmatch(HOUR, d["end"])):
             refused.append(f"hours {d['start']} {d['end']}")
             continue
-        quotes = [[q["time"], q["who"], q["text"]] for q in d["excerpt"] if f"[{q['time']}]" in text]
+        p = target(d, d["date"])
+        if not p:
+            continue
+        d |= {"start": d["start"][:5], "end": d["end"][:5]}  # Claude often copies the seconds of the transcript
+        after = f"{date.fromisoformat(d['date']) + timedelta(days=1)}"  # a discussion can go past midnight
+        quotes = [[q["time"], q["who"], q["text"]] for q in d["excerpt"]
+                  if said_on(text, d["date"], q["time"], q["text"]) or (q["time"] < d["start"] and said_on(text, after, q["time"], q["text"]))]
         if len(quotes) < len(d["excerpt"]):
-            refused.append(f"quote without its time in {d['title']!r}")
+            refused.append(f"quote not found in {d['title']!r}")
         e = {k: d[k] for k in ("date", "start", "end", "kind", "title", "people", "summary")}
         e["excerpt"] = quotes[:3]
         if d["block"]:
@@ -174,11 +241,12 @@ def apply(board, change, text, today):
 def digest(board):
     """What Claude needs to know of the dashboard: all that is open, and the recent past."""
     out = []
+    bare = lambda entries: [{k: v for k, v in x.items() if k != "source"} for x in entries]  # the quotes are for the app
     for p in board["projects"]:
         out.append({k: p.get(k) for k in ("id", "name", "state", "health", "blocker", "people")} | {
-            "todo": p["mine"], "awaited": p["theirs"],
+            "todo": bare(p["mine"]), "awaited": bare(p["theirs"]),
             "recently_done": p["done"][:10],
-            "decisions": sorted(p["decisions"], key=lambda d: d["date"], reverse=True)[:12],
+            "decisions": bare(sorted(p["decisions"], key=lambda d: d["date"], reverse=True)[:12]),
             "discussions": [{k: e[k] for k in ("id", "date", "start", "end", "title", "people", "summary")} for e in p["episodes"][-4:]]})
     return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
 
@@ -278,6 +346,14 @@ def save(path, value):
     tmp.replace(path)
 
 
+def recall(path, default):
+    """A small file that is safe to lose: missing or cut (power loss), the default."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("owner")
@@ -326,15 +402,33 @@ def main():
 
     if account is None:
         return tell("missing")  # the transcripts wait: they are taken once an AI is connected
+    retry = home / "retry.json"  # after a failure: { failures, until }
+    if key_changed:
+        retry.unlink(missing_ok=True)
     if key_changed or board.get("ai") == "missing":
         tell("ok")
     if board.get("ai") == "refused" and not key_changed and datetime.now().minute % 30 > 2:
         return  # no use insisting every 2 minutes; credit may have been added
-    pending = sorted((*read(f), f) for f in files)
+    pending, bad = [], []
+    for f in files:
+        try:
+            pending.append((*read(f), f))
+        except Exception:  # cut, still being written, undated: the others go on, this one is tried again next time
+            bad.append(f.name)
+    skipped = home / "unreadable.json"  # said once, not at every run
+    known = recall(skipped, [])
+    for name in sorted(set(bad) - set(known)):
+        print(f"Unreadable transcript, skipped: {name}", flush=True)
+    if sorted(bad) != known:
+        save(skipped, sorted(bad))
+    pending.sort()
     if silent := [f.name for *_, text, f in pending if not text]:
         seen |= set(silent)
         save(seen_file, sorted(seen))
     pending = [x for x in pending if x[2]]
+    failed = recall(retry, {"failures": 0, "until": 0})
+    if 0 < failed["until"] - now <= WAITS[-1] * 60:  # further away: the clock of the machine was changed
+        return
     while pending:
         batch, size = [], 0
         while pending and (not batch or size + len(pending[0][2]) <= MAX_CHARS):
@@ -352,9 +446,15 @@ def main():
             f"<already_processed>\n{tail['text'] if follows else ''}\n</already_processed>\n\n<new_transcript>\n{text}\n</new_transcript>")
         try:
             change, answer = ask(request, account)
+            refused = apply(board, change, text, max(f"{last:%Y-%m-%d}", f"{first:%Y-%m-%d}"))
         except Refused as e:
+            retry.unlink(missing_ok=True)  # has its own rule, above
             tell("refused")
             raise SystemExit(f"AI account refused: {e}")
+        except (Exception, SystemExit):
+            save(retry, {"failures": failed["failures"] + 1,
+                         "until": datetime.now().timestamp() + 60 * WAITS[min(failed["failures"], len(WAITS) - 1)]})
+            raise
         board["ai"] = "ok"
         before = None
         if board_file.exists():
@@ -362,7 +462,6 @@ def main():
             shutil.copy2(board_file, home / "history" / before)
             for old in sorted((home / "history").glob("*.json"))[:-KEEP]:
                 old.unlink()
-        refused = apply(board, change, text, max(f"{last:%Y-%m-%d}", f"{first:%Y-%m-%d}"))
         log = home / "batches.json"  # for undo_erased; written before the board, so none is ever missed
         save(log, ((json.loads(log.read_text()) if log.exists() else []) + [{"before": before, "files": [f.name for *_, f in batch]}])[-KEEP:])
         board["updated"] = max(board["updated"], f"{last:%Y-%m-%dT%H:%M}")
@@ -370,6 +469,8 @@ def main():
         save(public, board)
         seen |= {f.name for *_, f in batch}
         save(seen_file, sorted(seen))
+        retry.unlink(missing_ok=True)
+        failed = {"failures": 0, "until": 0}
         save(context, {"end": last.isoformat(), "text": text[-4000:]})
         # Counts only: the journal of the machine must not hold what was said.
         print(f"{len(batch)} transcripts, {size} characters: "

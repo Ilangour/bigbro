@@ -17,7 +17,7 @@ Phone (app/ or any recording app with WebDAV upload)
 webdav       Apache mod_dav → data/inbox/ (a cut upload leaves nothing, locks survive restarts)
 transcriber  faster-whisper large-v3-turbo + pyannote (who speaks), CPU → data/transcripts/*.json|txt
 db           PostgreSQL 17 + pgvector
-rag          BGE-M3 embeddings + hybrid search (full text + vectors, RRF)
+rag          BGE-M3 embeddings + hybrid search (vectors + full text, scores added)
              served to Claude Code as an MCP server on 127.0.0.1:8091 (Bearer token)
 ```
 
@@ -104,7 +104,8 @@ transcribing or indexing anything again.
 projects, to-dos, decisions and discussions, and applies the answer. Claude has no tools there and only
 returns changes, which are checked before they are applied; the last 300 versions are kept in
 `data/dashboard/<user>/history/`. When the machine is off or Claude cannot be reached, transcripts wait
-and are taken at the next run.
+and are taken at a later run: 2 minutes after the first failure, then 10, 30 and 60 (to try at once, delete
+`data/dashboard/<user>/retry.json`). A transcript that cannot be read is skipped and named in the journal.
 
 ```bash
 infra/dashboard/install-dashboard.sh yourname   # systemd user timer, or launchd on a Mac; no sudo
@@ -155,11 +156,15 @@ RESTIC_REPOSITORY=/media/disk/bigbro ./backup.sh        # every night
 RESTIC_REPOSITORY=/media/disk/bigbro ./backup.sh restore-test
 ```
 
-`infra/compose/check.sh` reports a stopped service, a stuck transcriber, failed recordings, a backup
-older than 26 h or a full disk, and sends them to your phone with [ntfy](https://ntfy.sh) if
+`infra/compose/check.sh` reports a stopped service, a stuck transcriber, failed recordings, a
+dashboard more than 2 h late, a backup older than 26 h or a full disk, and sends each new kind of problem to your phone with [ntfy](https://ntfy.sh) if
 `secrets/ntfy-url` holds a private topic (see the top of the script). The Ansible install runs
 it every 15 minutes, and the backup every night when `bigbro_backup_repository` is set.
 
+A recording that stops the transcriber three times in a row, or cannot be decoded, goes to `data/failed/<user>/`
+with the reason next to it, and the others go on. To try it again, move it back to the inbox.
+
+To measure a change to the search, on an invented corpus: see the top of `rag/test_search.py`.
 To measure a change to the transcriber (speed, word errors, speakers) on three real excerpts, see
 `transcriber/bench.py`. Passages corrected by ear with `python3 transcriber/correct.py`
 (http://localhost:8092) become its true reference.
@@ -172,6 +177,7 @@ Run by GitHub Actions on every push (`.github/workflows/tests.yml`). Locally:
 docker run --rm -v "$PWD/transcriber":/t -w /t --entrypoint python compose-transcriber test_assign.py
 docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.py
 (cd dashboard && python3 test_dashboard.py)
+infra/compose/test_check.sh
 (cd app && node --test)
 ```
 
