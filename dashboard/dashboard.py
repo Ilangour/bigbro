@@ -31,7 +31,9 @@ DATA = Path(os.environ.get("DATA_DIR", HERE.parent / "data"))
 SECRETS = Path(os.environ.get("SECRETS_DIR", HERE.parent / "infra/compose/secrets"))
 MODEL = os.environ.get("DASHBOARD_MODEL", "opus")
 EFFORT = os.environ.get("DASHBOARD_EFFORT", "high")
-MAX_CHARS = 120_000   # of transcript per request; the rest follows in the next one
+# Of transcript per request, about two parts; the rest follows in the next one. Measured on 2 hours of talk after a PC was
+# off: one request keeps every task and only 1 conversation of 8, and saying so in the prompt changes nothing; by two parts, 8 of 8.
+MAX_CHARS = 32_000
 KEEP = 300            # earlier versions kept in history/
 PUBLISHED = 50        # finished, and refused, tasks sent to the phone for each project: it downloads them every minute
 WAITS = [2, 10, 30, 60]  # minutes before asking again after 1, 2, 3, 4 or more failures in a row

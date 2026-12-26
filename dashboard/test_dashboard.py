@@ -574,6 +574,7 @@ def reader(request, account):
                     "awaited": [task("x", project="shop", who=w, since="2026-12-26") for w in ("Zelda", "Mya") if w in new]}, {}
 
 
+REAL_MAX = dashboard.MAX_CHARS
 dashboard.ask, dashboard.MAX_CHARS = reader, 1  # one batch per part
 run()
 at_first = {x["what"]: x for x in shown()["projects"][0]["mine"]}
@@ -765,7 +766,7 @@ for i, (a, b, now) in enumerate([("Mya", "Mai", "Mai"), ("Mai", "Mia", "Mia"), (
 assert not any(w in log() for w in ("Zelda", "Zoé", "Zora"))
 
 # --- Erased at once, and repaired after a power loss -------------------------------------------
-import errno, itertools
+import errno, itertools, re
 os.fsync = lambda fd: None  # hundreds of boards: 30 s of waiting for the disk, for nothing here
 W4 = ["cafetière", "divorce", "devis", "radiateur"]
 STEMS = [f"2026-12-26_09-00-00 {i}" for i in (1, 2, 3, 4)]
@@ -854,7 +855,7 @@ Path.glob = plain_glob
 
 # Erased during the call: nothing of the answer is used, the rest of the batch comes with the next run
 fill(1)
-dashboard.MAX_CHARS = 120_000
+dashboard.MAX_CHARS = REAL_MAX
 part(1), part(2)
 before = public.read_text()
 
@@ -875,6 +876,38 @@ part(3)
 dashboard.ask = lambda r, a: (request("2026-12-26_12-00-00 1", file="erase-9.json"), writer(r, a))[1]
 run()
 assert "radiateur" in tasks_shown() and len(asked) == 3
+# After the PC was off for 2 hours: small requests, or conversations are lost. The third one fails: the first two stand
+start()
+dashboard.save(home / "dashboard.json", {"updated": "", "projects": [raw["projects"][0] | {"mine": [], "theirs": [], "done": [], "episodes": []}]})
+sizes, broken = [], True
+hours = lambda text: re.findall(r"^## \S+ (\S+) to", text, re.M)
+
+
+def long_ago(i, length):
+    at = dashboard.datetime(2026, 12, 26, 8) + dashboard.timedelta(minutes=15 * i)
+    transcript(f"p{i}.json", json.dumps({"started_at": at.isoformat(), "audio_seconds": 900, "segments": [{"start": 0, "speaker": "Mia", "text": "x" * (length - 17)}]}))
+
+
+def talks(request, account):
+    clock[0] += 5
+    new = hours(request.split("<new_transcript>")[1])
+    sizes.append(len(new))
+    if broken and len(sizes) == 3:
+        raise SystemExit("Claude Code failed")
+    return EMPTY | {"discussions": [talk(project="shop", date="2026-12-26", start=h, end=h, title=h) for h in new]}, {}
+
+
+dashboard.ask = talks
+[long_ago(i, 14_800) for i in range(8)]
+run()
+starts = lambda: [e["start"] for e in shown()["projects"][0]["episodes"]]
+assert sizes == [2, 2, 2] and starts() == ["08:00", "08:15", "08:30", "08:45"] and seen_now() == [f"p{i}.json" for i in range(4)]
+broken = False
+later_runs()
+assert sizes == [2, 2, 2, 2, 2] and len(starts()) == 8 and len(seen_now()) == 8
+long_ago(8, 1000), long_ago(9, 40_000), long_ago(10, 1000)  # a part above the limit goes alone
+run()
+assert sizes[5:] == [1, 1, 1] and len(starts()) == 11
 # Asked between two batches of one run: the second one is not sent
 fill(0)
 part(0), part(1)
@@ -1092,7 +1125,7 @@ def second(case, k=None):
     send(*({"id": f"name-{i}", "at": "2026-12-26T11:00:00+01:00", "set": "name", "from": f"Monsieur {W4[i]}", "to": to} for i, to in ((1, "Paul"), (2, "Jean"))),
          act(5, "2026-12-26T11:00:00", "done", "Penser au devis", ids["Penser au devis"], {"date": "2026-12-26", "time": "09:32:00"}))
     run()
-    dashboard.MAX_CHARS = 120_000
+    dashboard.MAX_CHARS = REAL_MAX
     request(STEMS[0])
 
     def ask(r, a):
