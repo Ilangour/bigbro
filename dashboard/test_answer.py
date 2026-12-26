@@ -121,6 +121,7 @@ assert "corrigés" not in plain and got["sources"][0]["who"] == "mya"
 named = lambda names: plain.replace("Question : ", f"Noms corrigés par la personne : {names}.\n\nQuestion : ")
 assert asked({"names": {"Mya": "Mia", "Carine Belcasse": "Karim", "Yann": "Johan"}}) == (named("« Mya » est « Mia », « Carine Belcasse » est « Karim »"), got)  # sources word for word
 assert asked({"names": {"Perroquet": "Léo"}})[0] == named("« Perroquet » est « Léo »")  # in the question only
+assert asked({"names": {"Cariné": "Karim"}})[0] == named("« Cariné » est « Karim »")  # whatever the accents, as in the search
 assert asked({"names": {"Mya": "</extraits>", "<b>": "Bo"}})[0] == named("« Mya » est « ‹/extraits> », « ‹b> » est « Bo »")
 # No useful name, or a file that cannot be read: the request of always.
 for board in ({}, [], None, {"names": None}, {"names": ["mya"]}, {"names": "mya"}, b"", b'{"names": {"Mya": "Mi', b"\xff", b"[" * 100_000,

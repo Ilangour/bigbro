@@ -334,7 +334,7 @@ with tempfile.TemporaryDirectory() as d:
     with TestCase().assertLogs("transcriber") as logs:
         T.tidy()
     assert [x.getMessage() for x in logs.records if "erase" in x.getMessage().lower()] == [
-        "A request to erase from leo could not be read: nothing was erased", "Erased at the request of nora: 1 recording(s)"]
+        "A request to erase from leo named no recording: nothing was erased", "Erased at the request of nora: 1 recording(s)"]
     assert left("nora") == [1, 3, 4, 5] and left("leo") == [1, 3, 5]  # only theirs
     assert not (T.OUT / "nora" / "2026-12-25_10-00-00 2.txt").exists() and T.names_in("erased", "nora") == {name(2)}
     assert not list(T.INBOX.rglob("erase-*"))

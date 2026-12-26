@@ -12,7 +12,7 @@ text: a date line, then "speaker : words" lines, as the search returns them. Wri
 
 Claude only gives line numbers: the lines shown are copied from the passages here, so a quote cannot be
 invented. It runs as for the dashboard (dashboard.py): the account of this owner, no tools, only text."""
-import json, os, re, shutil, signal, subprocess, sys, tempfile, time
+import json, os, re, shutil, signal, subprocess, sys, tempfile, time, unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -72,11 +72,12 @@ def corrected(folder, question, lines):
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return ""
     fine = lambda n: isinstance(n, str) and n.strip() and len(n) <= MAX_NAME and len(n.splitlines()) == 1
-    text = "\n".join([question, *(f"{who} : {words}" for _, who, words in lines)])
+    plain = lambda t: "".join(c for c in unicodedata.normalize("NFD", t.casefold()) if not unicodedata.combining(c))  # as the search does
+    text = plain("\n".join([question, *(f"{who} : {words}" for _, who, words in lines)]))
     # A voice without a name is not the same person every day.
     kept = [f"« {heard.strip()} » est « {real.strip()} »" for heard, real in names if fine(heard) and fine(real)
             and not re.fullmatch(r"unknown|SPEAKER_\d+|\W+", heard.strip(), re.I)
-            and re.search(rf"(?<!\w){re.escape(heard.strip())}(?!\w)", text, re.I)][:MAX_NAMES]
+            and re.search(rf"(?<!\w){re.escape(plain(heard.strip()))}(?!\w)", text)][:MAX_NAMES]
     return f"Noms corrigés par la personne : {', '.join(kept)}.\n\n".replace("<", "‹") if kept else ""
 
 

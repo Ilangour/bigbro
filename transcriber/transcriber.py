@@ -410,7 +410,7 @@ def erase(owner):
                 f.unlink(missing_ok=True)
         request.unlink()  # last: a crash before this starts again
         if not names:  # the app never asks for nothing
-            log.warning("A request to erase from %s could not be read: nothing was erased", owner)
+            log.warning("A request to erase from %s named no recording: nothing was erased", owner)
             continue
         log.info("Erased at the request of %s: %d recording(s)", owner, len(names))
 

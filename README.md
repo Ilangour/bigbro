@@ -39,7 +39,9 @@ rag          BGE-M3 embeddings + hybrid search (vectors + full text, scores adde
   Its Days tab gives the full text of each day and a search, asked to the rag service through the same
   address and login (`/api/`, see `rag/app_api.py`): each user only reads their own transcripts.
   Each account paired on a phone has its own queue and copies there (`app/account.js`): nothing recorded with
-  one can be sent to another. In Profile, each person chooses to keep the audio or to have the next ones deleted 24 h
+  one can be sent to another. If the PC changes its name or address, scan its new QR code: with the same login,
+  folder and password, what waits on the phone follows (on iPhone, close and reopen the app if parts stay "En
+  attente"). In Profile, each person chooses to keep the audio or to have the next ones deleted 24 h
   after they are transcribed, except what they tick; those already there leave only if asked, with a second question.
   Whatever makes an audio leave, 24 h pass between the moment the PC first sees it (`data/leaving/<user>.json`) and the
   deletion (also while the PC is off), and changing one's mind calls it off. An audio without a text of its own (nothing written, transcript missing
@@ -126,15 +128,17 @@ projects, to-dos, decisions and discussions, and applies the answer. Claude has 
 returns changes, which are checked before they are applied; the last 300 versions are kept in
 `data/dashboard/<user>/history/`. When the machine is off or Claude cannot be reached, transcripts wait
 and are taken at a later run: 2 minutes after the first failure, then 10, 30 and 60 (to try at once, delete
-`data/dashboard/<user>/retry.json`). A transcript that cannot be read is skipped and named in the journal.
+`data/dashboard/<user>/retry.json`). A backlog is read about two parts per request, so that no conversation is
+lost. A decision that goes back on an earlier one takes its place, and keeps it (`before`): the app shows both,
+with their days. A transcript that cannot be read is skipped and named in the journal.
 
 What the person decides in the app (a task done, "not for me", put back, its words or due date corrected, a name
 corrected) is kept in `data/dashboard/<user>/acts.jsonl` and applied on top of Claude's board, which it never changes.
 Claude is told of it, so that a refused or finished task is not proposed again. Erasing a recording also takes its words out of that file.
-The names corrected there are also used in Days and in its search; the text itself is never rewritten.
+The names corrected there are also used in Days, in its search and in the answers; the text itself is never rewritten.
 
-`dashboard/try_extraction.py` measures a change of `prompt.md` or of the model on 14 invented talks (42 calls, about
-$1.30, with your account): run the whole set twice and read each gap.
+`dashboard/try_extraction.py` measures a change of `prompt.md` or of the model on 22 invented talks (64 calls, about
+$2.10, with your account): run the whole set twice and read each gap.
 
 ```bash
 infra/dashboard/install-dashboard.sh yourname   # systemd user timer, or launchd on a Mac; no sudo
