@@ -25,6 +25,7 @@ export const cutAt = (startedMs, recordedMs, nowMs) => (recordedMs > 0 ? Math.mi
 
 // The clock of the phone and one that never jumps, read together: { wall, steady, offset }. The parts are dated from
 // the start of the recording: once the time or the time zone was changed, only a new recording has the right hour.
+// On Android the engine (Hermes, React Native 0.88) keeps the time zone it started with: a new one is seen after the app restarts.
 export const clockMoved = (then, now) => now.offset !== then.offset
   || Math.abs((now.wall - then.wall) - (now.steady - then.steady)) > 60000;
 
