@@ -4,6 +4,7 @@ piece, and you return only what changes. Code applies your changes: anything you
 
 # Input
 - The dashboard, as JSON. Tasks, decisions and discussions carry an `id`.
+- The names the user corrected, as {"heard": "real"}: write the real one, everywhere but in quotes.
 - The end of the previous piece, for context only: it has already been processed.
 - The new piece. Lines are `[HH:MM:SS] speaker : text`, one `##` heading per recording part with its date.
 
@@ -45,6 +46,9 @@ found in them.
 # Rules
 - Before adding a task, a decision or a discussion, look for it in the dashboard, even worded otherwise.
   Never add it twice. If a new task replaces an old one, close the old one as `dropped`.
+- `recently_done` was ticked by the user at that time, `refused` was removed by the user: it is not for them. They know better than
+  the transcript. Never add these again, even worded otherwise or said again. One exception: a task in `recently_done` that has to be done
+  once more, said after it was ticked.
 - Invent nothing. Mark a doubtful name or fact with [?]. If nothing useful was said, return empty lists:
   that is a normal and frequent answer.
 - Leave out private life, health, confidences, anything said to be off the record or "between us", salaries,

@@ -30,11 +30,13 @@ assert len({todo, wait, lean, ep}) == 4
 before = repr(b)
 assert apply(b, EMPTY, "", TODAY) == [] and repr(b) == before
 
-# Close, settle, add; a finished task is kept in "done", a dropped one is not
+# Close, settle, add; a finished task is kept in "done", a dropped one in "refused", whole
 r = apply(b, EMPTY | {"closed": [{"id": todo, "how": "done"}, {"id": wait, "how": "dropped"}], "settled": [lean],
                       "todo": [{"project": "stock", "what": "Print labels", "since": TODAY, "due": None}]}, "", TODAY)
 assert r == [] and [t["what"] for t in p["mine"]] == ["Print labels"] and p["theirs"] == []
-assert p["done"] == [{"what": "Call the supplier", "date": TODAY}] and "lean" not in p["decisions"][0]
+closed = {"date": TODAY, "at": f"{TODAY}T23:59:59", "by": "ai"}
+assert p["done"] == [{"what": "Call the supplier", "since": "2026-12-01", "id": todo} | closed]
+assert p["refused"] == [{"from": "Leo", "what": "Send the list", "since": "2026-12-01", "id": wait} | closed] and "lean" not in p["decisions"][0]
 assert p["mine"][0]["id"] not in (todo, wait, lean, ep)
 
 # Refused: repeat, unknown project, future date, unknown ids, closing something that is not a task
@@ -233,4 +235,208 @@ assert attempts(10) == [0, 2]
 for name in ("retry.json", "unreadable.json"):  # cut by a power loss: as if absent
     (home / name).write_text("")
 assert attempts(2) == [0]
+
+# --- What the person decides -------------------------------------------------------------------
+import copy, random, shutil
+view = dashboard.view
+
+
+def act(i, at, to="done", what="Envoyer le devis à Mia", entry="t1", source=None, project="shop"):
+    return {"id": f"act{i}", "at": f"{at}+01:00", "set": "state", "project": project, "entry": entry, "text": what, "source": source, "to": to}
+
+
+def name(i, at, heard, real):
+    return {"id": f"act{i}", "at": f"{at}+01:00", "set": "name", "from": heard, "to": real}
+
+
+spoken = lambda day, time: {"date": day, "time": time, "text": "x"}
+raw = with_ids({"updated": "", "projects": [{
+    "id": "shop", "name": "Shop", "state": "", "health": "on", "blocker": None, "color": "#fff", "people": ["Mya", "Mia", "léo", "Léo"], "done": [{"what": "Old", "date": "2026-12-01"}],
+    "mine": [{"what": w, "since": "2026-12-20"} for w in ("Envoyer le devis à Mia", "Acheter une cafetière", "Trier la réserve")],
+    "theirs": [{"from": "Mya", "what": "Rappeler", "since": "2026-12-20"}], "decisions": [],
+    "episodes": [{"date": "2026-12-20", "start": "09:00", "end": "09:10", "kind": "Call", "title": "x", "people": ["Mya", "Mia"], "summary": "", "excerpt": []}]}]})
+whats = lambda b, l: [x["what"] for x in b["projects"][0][l]]
+acts = [act(1, "2026-12-24T18:00:00"), act(2, "2026-12-24T18:01:00", "refused", "Acheter une cafetière", "t2"), act(3, "2026-12-24T18:02:00", "done", "Trier la réserve", "t3"),
+        act(4, "2026-12-24T18:03:00", "open", "Trier la réserve", "t3"), act(5, "2026-12-24T18:04:00", "done", "Rappeler", "w4"), name(6, "2026-12-24T18:05:00", "Mya", "Mia"),
+        {"id": "act7", "at": "2026-12-24T18:06:00+01:00", "set": "colour", "to": 3}]
+base, want = json.dumps(raw), view(raw, acts)
+p = want["projects"][0]
+assert whats(want, "mine") == ["Trier la réserve"] and whats(want, "refused") == ["Acheter une cafetière"] and p["theirs"] == []
+assert whats(want, "done") == ["Rappeler", "Envoyer le devis à Mia", "Old"] and p["done"][0]["from"] == "Mia" and p["done"][0]["by"] == "you"
+assert p["people"] == ["Mia", "Léo"] and p["episodes"][0]["people"] == ["Mia"] and want["names"] == {"Mya": "Mia"} and want["heard"] == [f"act{i}" for i in range(1, 8)]
+for _ in range(2000):  # any order, any repeat: the same board, and the AI's one is never touched
+    mixed = acts + random.choices(acts, k=4)
+    random.shuffle(mixed)
+    assert view(raw, mixed) == want
+assert json.dumps(raw) == base
+assert view(raw, acts + [name(8, "2026-12-25T09:00:00", "Mya", None)])["projects"][0]["people"] == ["Mya", "Mia", "Léo"]
+# An hour is compared as an hour, not as text: 18:30 in Paris is before 17:45 in London
+assert "Envoyer le devis à Mia" in whats(view(raw, [act(1, "2026-12-24T18:30:00"), act(2, "2026-12-24T17:45:00", "open") | {"at": "2026-12-24T17:45:00+00:00"}]), "mine")
+# Names: a chain, then back to the first one, stops
+chain = [name(1, "2026-12-24T18:00:00", "Mya", "Mia"), name(2, "2026-12-24T18:01:00", "Mia", "Mia Roche")]
+assert view(raw, chain)["projects"][0]["people"] == ["Mia Roche", "Léo"]
+assert view(raw, chain + [name(3, "2026-12-24T18:02:00", "Mia Roche", "Mya")])["projects"][0]["people"] == ["Mya", "Léo"]
+
+
+# Said again: after the tick, a new task; before it, or refused, never
+def again(b, acts, at, day):
+    source = spoken(day, at) | {"text": "devis"} if at else None
+    return apply(b, EMPTY | {"todo": [task("À Mia, envoyer le devis", project="shop", since=day, source=source)]}, f"## {day}, 08:00 to 23:00\n[{at}] Mia : devis", "2026-12-26", acts)
+
+
+refused_one = [act(1, "2026-12-24T18:00:00", "refused")]
+for made, at, day, times in ((acts, "09:00:00", "2026-12-26", 1), (acts, "17:59:00", TODAY, 0), (acts, "18:30:00", TODAY, 1), (acts, None, "2026-12-26", 1), (acts, None, TODAY, 0),
+                             ([], "09:00:00", "2026-12-26", 1), (refused_one, "09:00:00", "2026-12-26", 0)):
+    b = copy.deepcopy(raw)
+    again(b, made, at, day)
+    assert sum("devis" in w for w in whats(view(b, made), "mine")) == times, (at, day)
+b = copy.deepcopy(raw)
+again(b, acts, "09:00:00", "2026-12-26")
+assert len(again(b, acts, "10:00:00", "2026-12-26")) == 1 and b["projects"][0]["mine"][0]["id"] not in ("t1", "t2", "t3")  # already there again
+
+# What the AI closes can be put back; it needs something said since to close it again
+b = copy.deepcopy(raw)
+close = lambda until, acts: apply(b, EMPTY | {"closed": [{"id": "t1", "how": "dropped"}]}, "", TODAY, acts, until)
+back = [act(1, "2026-12-24T12:00:00", "open")]
+assert close("2026-12-24T11:00:00", []) == [] and whats(view(b, []), "refused") == ["Envoyer le devis à Mia"] and json.loads(dashboard.digest(view(b, [])))[0]["refused"] == []
+assert "Envoyer le devis à Mia" in whats(view(b, back), "mine") and not {"at", "by", "date"} & view(b, back)["projects"][0]["mine"][0].keys()
+assert len(close("2026-12-24T11:30:00", back)) == 1 and "Envoyer le devis à Mia" in whats(view(b, back), "mine")
+assert "Envoyer le devis à Mia" in whats(view(b, [act(1, "2026-12-24T06:00:00", "open") | {"seen": "2026-12-24T11:00:00"}]), "mine")  # put back from another time zone
+assert close("2026-12-24T13:00:00", back) == [] and whats(view(b, back), "refused") == ["Envoyer le devis à Mia"]
+seen_by_claude = json.loads(dashboard.digest(view(raw, acts)))[0]
+assert seen_by_claude["refused"] == ["Acheter une cafetière"] and seen_by_claude["recently_done"][1] == {"what": "Envoyer le devis à Mia", "date": "2026-12-24T18:00"}
+
+# Whole runs with answers from the app. No AI account, a wait after a failure, no new transcript: published all the same
+shown = lambda: json.loads(public.read_text())
+log = lambda: (home / "acts.jsonl").read_text() if (home / "acts.jsonl").exists() else ""
+
+
+def send(*acts):
+    for a in acts:
+        (box / f"act-{a['id']}.json").write_text(json.dumps(a))
+
+
+def start(owner="me"):
+    global home, place, public, box
+    clock[0] = dashboard.datetime(2026, 12, 26, 12).timestamp()
+    for d in ("dashboard", "transcripts", "inbox", "erased"):
+        shutil.rmtree(root / d, ignore_errors=True)
+    home, place, box = root / "dashboard" / owner, root / "transcripts" / owner, root / "inbox" / owner
+    for d in (home / "history", place, box, root / "erased"):
+        d.mkdir(parents=True)
+    public = box / "dashboard.json"
+    sys.argv = ["dashboard.py", owner]
+    dashboard.save(home / "dashboard.json", raw)
+
+
+works = True
+start()
+n = len(calls)
+send(act(1, "2026-12-24T18:00:00"))
+out = run()
+assert "act1" in shown()["heard"] and "Envoyer le devis à Mia" in whats(shown(), "done") and len(calls) == n and "devis" not in out and not list(box.glob("act-*"))
+assert json.loads((home / "dashboard.json").read_text()) == raw  # never corrected
+works = False
+transcript("a.json", json.dumps(good))
+run()
+send(act(2, "2026-12-24T18:01:00", "refused", "Acheter une cafetière", "t2"))
+n = len(calls)
+run()
+assert "act2" in shown()["heard"] and len(calls) == n  # waiting after a failure
+start("mia")
+send(act(3, "2026-12-24T18:00:00"))
+(dashboard.SECRETS / "claude-mia").rmdir()
+run()
+assert shown()["heard"] == ["act3"] and shown()["ai"] == "missing"
+
+# One that arrives during the call to Claude is in the board published after it
+start()
+works, plain_stub = True, dashboard.ask
+transcript("a.json", json.dumps(good))
+
+
+def slow(request, account):
+    send(act(4, "2026-12-24T18:00:00"))
+    return EMPTY | {"todo": [task("Envoyer le devis à Mia", project="shop", since=TODAY)]}, {}
+
+
+dashboard.ask = slow
+run()
+assert shown()["heard"] == ["act4"] and whats(shown(), "mine") == ["Acheter une cafetière", "Trier la réserve"] and "a.json" in seen_now()
+dashboard.ask = plain_stub
+
+# Cut between the log and the removal of the file: counted once, and published
+sent = act(5, "2026-12-24T18:00:00", "refused", "Trier la réserve", "t3")
+send(sent)
+dashboard.write_acts(home, [sent], "a")
+with open(home / "acts.jsonl", "a") as f:
+    f.write('{"id": "act6", "at": "20')  # and a line cut by a power loss
+run()
+assert shown()["heard"] == ["act4", "act5"] and whats(shown(), "refused") == ["Trier la réserve"] and not list(box.glob("act-*"))
+
+odd = [act(1, "2026-12-24T18:00:00", what="Trier\u2028la\x85réserve")]
+dashboard.write_acts(place, odd, "w")
+assert dashboard.read_acts(place) == odd
+(place / "acts.jsonl").unlink()
+
+# What is not an answer is set aside and blocks nothing; an unknown kind is kept; an hour in the future comes back to now
+far = act(8, "2031-01-01T00:00:00", "done", "Acheter une cafetière", "t2")
+send({"id": "act7", "at": "2026-12-24T18:00:00+01:00", "set": "colour", "to": 3}, far, far | {"id": "act9", "at": "2031-01-01T00:00:01+01:00", "to": "open"},
+     act(10, "2026-12-24T18:00:00", "maybe"), act(11, "2026-12-24T18:00:00", what="x" * 301), act(12, "2026-12-24T18:00:00", source={"date": "2026-02-31", "time": "10:00"}),
+     act(13, "2026-12-24T18:00:00", what="\ud83d"), act(14, "x"))
+(box / "act-zzzz.json").write_text("[" * 5000)
+run()
+assert shown()["heard"] == ["act4", "act5", "act7", "act8", "act9"] and len(list((home / "bad-acts").iterdir())) == 6
+assert '"colour"' in log() and "2031" not in log() and "Acheter une cafetière" in whats(shown(), "mine") and not list(box.glob("act-*"))
+
+# Erased: what was said there leaves the acts and the board; the rest holds, even when the ids start again
+start()
+parts = [("2026-12-26_09-00-00 1", "09:00", "Léo", "cafetière"), ("2026-12-26_09-00-00 2", "09:15", "Zelda", "divorce"), ("2026-12-26_10-00-00 1", "10:00", "Mya", "devis")]
+for stem, hour, who, text in parts:
+    transcript(f"{stem}.json", json.dumps({"started_at": f"2026-12-26T{hour}:00", "audio_seconds": 600, "segments": [{"start": 60, "speaker": who, "text": text}]}))
+dashboard.save(home / "dashboard.json", {"updated": "", "projects": [raw["projects"][0] | {"mine": [], "theirs": [], "done": [], "episodes": [], "people": []}]})
+tasks = {"cafetière": ("Acheter une cafetière", "09:01:00"), "divorce": ("Parler du divorce", "09:16:00"), "devis": ("Envoyer le devis à Mia", "10:01:00")}
+
+
+def reader(request, account):
+    clock[0] += 5  # each version kept has its own second
+    new = request.split("<new_transcript>")[1]
+    return EMPTY | {"todo": [task(w, project="shop", since="2026-12-26", source=spoken("2026-12-26", at) | {"text": k}) for k, (w, at) in tasks.items() if k in new],
+                    "awaited": [task("x", project="shop", who=w, since="2026-12-26") for w in ("Zelda", "Mya") if w in new]}, {}
+
+
+dashboard.ask, dashboard.MAX_CHARS = reader, 1  # one batch per part
+run()
+at_first = {x["what"]: x for x in shown()["projects"][0]["mine"]}
+assert len(at_first) == 3
+
+
+def decide(i, w, to):
+    return act(i, "2026-12-26T11:00:00", to, w, at_first[w]["id"], {k: at_first[w]["source"][k] for k in ("date", "time")})
+
+
+send(decide(1, "Acheter une cafetière", "done"), decide(2, "Parler du divorce", "refused"), decide(3, "Envoyer le devis à Mia", "done"),
+     act(4, "2026-12-26T11:00:00", "done", "Sans source divorce", "t99"), name(5, "2026-12-26T11:00:00", "Zelda", "Zoé"), name(6, "2026-12-26T11:00:00", "Mya", "Mia"))
+run()
+assert "divorce" in log() and "divorce" in public.read_text() and "Zoé" in public.read_text()
+(root / "erased/me.txt").write_text(f"{parts[1][0]}.m4a\n")
+(place / f"{parts[1][0]}.json").unlink()
+send(decide(7, "Parler du divorce", "open"))  # the phone did not know yet
+write = dashboard.write_acts
+
+
+def cut(*a):
+    raise SystemExit("power loss")
+
+
+dashboard.write_acts = cut
+run()
+dashboard.write_acts = write
+run()
+for word in ("divorce", "Zelda", "Zoé"):
+    assert word not in log() and word not in public.read_text(), word
+assert sorted(shown()["heard"]) == [f"act{i}" for i in range(1, 8)]  # the app stops waiting for them
+p = shown()["projects"][0]
+assert whats(shown(), "mine") == [] and sorted(whats(shown(), "done")) == ["Acheter une cafetière", "Envoyer le devis à Mia"] and [x["from"] for x in p["theirs"]] == ["Mia"]
+assert {x["what"]: x["id"] for x in p["done"]}["Envoyer le devis à Mia"] != at_first["Envoyer le devis à Mia"]["id"]
 print("OK")
