@@ -31,10 +31,18 @@ restic() {
 }
 
 # on_board <owner> <list of erased recordings>: is one of them still in their dashboard? dashboard.py takes it out
-# at its next run, and until then the board of today holds its words.
+# at its next run, and until then the board of today holds its words. A part that was waiting to be read again is in no
+# batch: forgotten.json lists those already dealt with (no such file: a dashboard that never had to).
 on_board() {
-  local batches="$DATA/dashboard/$1/batches.json"
-  [ -f "$batches" ] && sed -n 's/^\(.*\)\.m4a$/"\1.json"/p' "$2" | grep -qFf - "$batches"
+  local home="$DATA/dashboard/$1" names name
+  names=$(sed -nE 's/^([0-9]{4}(-[0-9]{2}){2}_[0-9]{2}(-[0-9]{2}){2} [0-9]{1,4})\.m4a$/"\1.json"/p' "$2")
+  [ -n "$names" ] || return 1
+  [ ! -f "$home/batches.json" ] || ! grep -qF "$names" "$home/batches.json" || return 0
+  [ -f "$home/forgotten.json" ] || return 1
+  while IFS= read -r name; do
+    grep -qF "$name" "$home/forgotten.json" || return 0
+  done <<< "$names"
+  return 1
 }
 
 # same <folder of data/> <restored data>: compares each file the backup has. Erased or written again since is no error.
@@ -75,7 +83,7 @@ case "${1:-backup}" in
       [ "$owner" != "$main" ] || before+=(--exclude inbox/dashboard.json)
       prune=(--max-unused 0)  # else restic may keep up to 5% of what nothing uses any more
       cp "$list" "$cleaned/$owner.new"
-      ! on_board "$owner" "$cleaned/$owner.new" || rm "$cleaned/$owner.new"
+      ! on_board "$owner" "$cleaned/$owner.new" || { rm "$cleaned/$owner.new"; echo "The dashboard of $owner may still hold what they erased: cleaned again at the next backup."; }
     done
     # Left there when this person got their own folder: dashboard.py no longer writes it, so nothing would clean it.
     [ ! -d "$DATA/inbox/$main" ] || now+=(--exclude "$DATA/inbox/dashboard.json")
@@ -90,11 +98,14 @@ case "${1:-backup}" in
     fi
     for list in "$cleaned"/*.new; do  # looked at again: the board may have been written during the backup
       owner=$(basename "$list" .new)
-      [ ! -f "$list" ] || on_board "$owner" "$list" || mv "$list" "$cleaned/$owner"
+      [ ! -f "$list" ] || ! on_board "$owner" "$list" || rm "$list"
     done
     restic forget --host bigbro --keep-daily 7 --keep-weekly 5 --keep-monthly 12
     # Not "forget --prune", which does nothing on the days no backup expires: what was taken out would stay.
     restic prune ${prune[@]+"${prune[@]}"}
+    for list in "$cleaned"/*.new; do  # last: if anything above failed, all of it is done again
+      [ ! -f "$list" ] || mv "$list" "${list%.new}"
+    done
     restic check
     touch "$DATA/.last-backup"  # read by check.sh
     ;;

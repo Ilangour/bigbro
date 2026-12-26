@@ -564,8 +564,11 @@ def forget(acts, board, erased, places, start=0):
     spans = []
     for name in erased:
         m = re.match(r"(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d) (\d+)$", Path(name).stem)
-        begin = datetime.strptime(m[1], "%Y-%m-%d_%H-%M-%S") + (int(m[2]) - 1) * PART if m else datetime.min
-        spans.append((begin, begin + PART + timedelta(minutes=1) if m else datetime.max))  # an end can be late
+        try:
+            begin = datetime.strptime(m[1], "%Y-%m-%d_%H-%M-%S") + (int(m[2]) - 1) * PART if m else datetime.min
+            spans.append((begin, begin + PART + timedelta(minutes=1) if m else datetime.max))  # an end can be late
+        except (ValueError, OverflowError):  # a date that does not exist: nothing was said then
+            pass
 
     def elsewhere(q):
         """Was it said, without a doubt, outside of the erased parts?"""
@@ -634,7 +637,8 @@ def erased_by(owner):
         except (OSError, ValueError, KeyError, TypeError, RecursionError):  # just taken, or unreadable: erases nothing
             pass
     with contextlib.suppress(FileNotFoundError):
-        names += (DATA / "erased" / f"{owner}.txt").read_text(errors="replace").splitlines()
+        lines = (DATA / "erased" / f"{owner}.txt").read_text(errors="replace").splitlines()
+        names += filter(PART_NAME.fullmatch, lines)  # forget() would take an empty or cut line for a recording of any date
     return {f"{Path(n).stem}.json" for n in names}
 
 

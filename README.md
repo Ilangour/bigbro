@@ -42,10 +42,12 @@ rag          BGE-M3 embeddings + hybrid search (vectors + full text, scores adde
   one can be sent to another. In Profile, each person chooses to keep the audio or to have the next ones deleted 24 h
   after they are transcribed, except what they tick; those already there leave only if asked, with a second question.
   Whatever makes an audio leave, 24 h pass between the moment the PC first sees it (`data/leaving/<user>.json`) and the
-  deletion, and changing one's mind calls it off. An audio without a text of its own (nothing written, transcript missing
+  deletion (also while the PC is off), and changing one's mind calls it off. An audio without a text of its own (nothing written, transcript missing
   or made from another file) is never deleted. "Erase the last 15 minutes" removes audio and text, on the phone and
   on the PC. `transcriber.py` applies both (nothing is ever deleted without such a choice), and `backup.sh` takes
   the same recordings out of the backups at its next run.
+  Erasing takes effect at once: as soon as the request reaches the PC, the words are no longer sent to the AI, and they
+  leave the days, the search and, at its next update, the dashboard, even while another part is being transcribed.
   It also tells which hours were recorded, quiet, missing or not read yet. A search never waits for the indexing.
   On Android the recording goes on when the app is closed (Back, swiped away): stop it from the app or from its
   notification. On iPhone, lock the screen but do not close the app.
@@ -225,6 +227,8 @@ infra/compose/test_check.sh
 infra/compose/test_setup.sh
 (cd app && node --test)
 ```
+
+`rag/test_scale.py` is run by hand, on a throwaway database: the days must still open with thousands of parts.
 
 The same tests run before every commit once the hook is enabled: `git config core.hooksPath .githooks`.
 

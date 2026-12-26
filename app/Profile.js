@@ -101,7 +101,7 @@ function Account({ pairing, ai, onClose, onPair, onAi }) {
   const one = older === 1;
   const onOlder = () => Alert.alert(one ? 'Supprimer aussi l’audio déjà là ?' : `Supprimer aussi les ${older} audios déjà là ?`,
     `${patient
-      ? `${one ? 'Il part' : 'Ils partent'} dans 24 h. D’ici là, tu peux changer d’avis ici.`
+      ? `${one ? 'Il sera supprimé' : 'Ils seront supprimés'} dans 24 h. D’ici là, tu peux changer d’avis ici.`
       : `${one ? 'Il est supprimé' : 'Ils sont supprimés'} tout de suite. On ne peut pas revenir en arrière.`} Le texte reste.`,
     [{ text: 'Annuler', style: 'cancel' }, { text: one ? 'Oui, le supprimer' : 'Oui, les supprimer', style: 'destructive', onPress: () => save(allAudios()) }]);
 

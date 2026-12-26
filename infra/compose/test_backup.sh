@@ -107,4 +107,12 @@ is "next backup" "$(run)" 0
 snapshots
 is "erased this time, at the top of the inbox too" "$(with WORDFOUR)$(with WORDTOP)" ""
 is "no snapshot lost, and the board of someone else is in all of them" "$(with '"what":"WORDLEO"')" "1 2 3 4 5"
+
+done=$D/.backup-cleaned/zoe
+rm "$done"; echo '[]' > "$D/dashboard/zoe/forgotten.json"
+is "erased while waiting to be read again: in no batch" "$(run)" 0
+is "not taken for cleaned" "$([ -e "$done" ] || echo no) $(grep -c 'dashboard of zoe may still' "$T/log")" "no 1"
+echo "[\"$day 2.json\", \"$day 4.json\"]" > "$D/dashboard/zoe/forgotten.json"
+is "dashboard.py has dealt with it" "$(run)" 0
+is "cleaned" "$([ ! -e "$done" ] || echo yes)" yes
 exit $bad

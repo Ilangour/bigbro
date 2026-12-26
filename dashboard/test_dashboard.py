@@ -1066,6 +1066,14 @@ asked.clear()
 run()
 assert not written("divorce") and asked == [] and "act8" in shown()["heard"]
 
+# A cut or empty line of the list, or a date that does not exist, says nothing of the other decisions
+dashboard.write_acts(home, [act(9, "2026-12-26T11:30:00", "refused", "Penser aux plaques", None, {"date": "2026-12-26", "time": "09:47:00"})], "a")
+(root / "erased/me.txt").write_text("\n2026-12-20_10-0\n2026-99-99_99-99-99 1.m4a\n9999-12-31_23-59-00 9999.m4a\n")
+kept_acts = dashboard.read_acts(home)
+run()
+assert dashboard.read_acts(home) == kept_acts and "2026-99-99_99-99-99 1.json" in json.loads((home / "forgotten.json").read_text())
+(root / "erased/me.txt").unlink()
+
 # A file that cannot be written leaves the old one, and no words in a .tmp
 plain_fsync = os.fsync
 os.fsync = lambda fd: (_ for _ in ()).throw(OSError(errno.ENOSPC, "No space left on device"))
