@@ -90,6 +90,8 @@ for text in (NONE, f"« {NONE} »", NONE.replace("'", "’") + " [1]", "Oui, c'e
 # A refusal that corrects the question is an answer. Lists and ranges of numbers are read too.
 assert sourced(f"{NONE} Mais b a dit deux [2].", lines)["text"] == f"{NONE} Mais b a dit deux [1]."
 assert sourced("Oui [2, 1]. Non[1-2].", lines)["text"] == "Oui [1][2]. Non [2][1]."
+assert sourced("Oui [lignes 2 et 1]. Non [ligne 9].", lines)["text"] == "Oui [1][2]. Non."
+assert sourced("Une voix sans nom (SPEAKER_01) dit un [1], SPEAKER_00 dit deux [2].", lines)["text"] == "Une voix sans nom dit un [1], une voix sans nom dit deux [2]."
 says(NONE)
 assert run()[0] == {"id": "q-1", "none": True}
 assert run(passages=[])[0] == {"id": "q-1", "none": True} and not (root / "seen.json").exists()

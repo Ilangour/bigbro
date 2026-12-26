@@ -30,7 +30,7 @@ test('a day from a PC that does not say what was recorded: nothing new', () => {
   assert.deepEqual(rowsOf([['08:00:00', 'leo', 'Bonjour.']]).map((r) => r.kind), ['turn']);
   assert.deepEqual(talksOf(undefined, DAY), []);
   assert.deepEqual(bornOn(null, DAY), { decided: [], todo: [] });
-  assert.deepEqual(talksOf({ projects: [{ id: 'old' }] }, DAY), []);
+  assert.deepEqual(talksOf({ projects: [{ id: 'old' }, { id: 'cut', episodes: [{ date: DAY, start: null }] }] }, DAY), []);
 });
 
 test('lengths', () => {
@@ -65,7 +65,7 @@ const board = { updated: `${DAY}T14:30`, projects: [
     mine: [{ what: 'Appeler', since: '2026-12-20', source: { date: DAY, time: '12:50:00' } }, { what: 'Ranger', since: DAY }, { what: 'Vieux', since: '2026-12-01' }] },
   { id: 'concert', episodes: [{ date: DAY, start: '23:40', end: '00:20', title: 'Le batteur' }], decisions: [], mine: [] },
 ] };
-const turns = [['09:04:50', 'leo', 'Bonjour.'], ['09:05:10', 'nora', 'La serre est prête.'], ['12:06:20', 'leo', 'À tout à l’heure.'], ['12:41:00', 'leo', 'Me revoilà.'],
+const turns = [['09:04:50', 'leo', 'Bonjour.'], ['09:05:10', 'nora', 'La serre est prête.'], ['12:06:20', 'leo', 'À tout à l’heure.'], ['12:40:45', 'leo', 'Me revoilà.'],
   ['12:41:00', 'nora', 'Le vitrier passe.'], ['23:40:00', 'leo', 'Un batteur ?'], ['23:59:59', 'leo', 'Demain.']];
 
 test('contents, in the order of the day, past midnight too', () => {
@@ -78,8 +78,8 @@ test('titles and gaps at their place in the text', () => {
   const rows = rowsOf(turns, { talks: talksOf(board, DAY), cover, unheard: [['10:44:12', 29], ['10:50:00', 4]] });
   assert.deepEqual(rows.map((r) => r.talk?.e.title ?? r.turn?.[2] ?? r.text), [
     'Bonjour.', 'La serre', 'La serre est prête.', 'Aucune parole de 09:21 à 09:51', 'Une partie n’est jamais arrivée, vers 10:20',
-    'On a parlé ici, mais c’était trop loin ou trop bas pour l’écrire (29 s)', 'À tout à l’heure.', 'Rien d’enregistré de 12:06 à 12:41', 'Le vitrier',
-    'Me revoilà.', 'Le vitrier passe.', 'Rien d’enregistré de 13:00 à 13:10', 'En cours de lecture, à partir de 17:25', 'Le batteur', 'Un batteur ?', 'Demain.']);
+    'On a parlé ici, mais c’était trop loin ou trop bas pour l’écrire (29 s)', 'À tout à l’heure.', 'Rien d’enregistré de 12:06 à 12:41', 'Me revoilà.',
+    'Le vitrier', 'Le vitrier passe.', 'Rien d’enregistré de 13:00 à 13:10', 'En cours de lecture, à partir de 17:25', 'Le batteur', 'Un batteur ?', 'Demain.']);
   assert.deepEqual(rowsOf([], { talks: talksOf(board, DAY), cover }), []);
 });
 

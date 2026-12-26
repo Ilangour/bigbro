@@ -11,7 +11,7 @@ import {
   accountId, agenda, basicAuth, dayLabel, dueShort, matches, news, openMark, outcome, peopleOf, saidLabel, shortDate, snapshot, speakerName, timeline, uploadUrl,
 } from './logic';
 import { Day, DayHead, Results, SearchBox, useApi } from './Days';
-import { C, HEALTH, T } from './theme';
+import { C, HEALTH, SELECTION, T } from './theme';
 
 const LIVE_MS = 60 * 1000; // the PC updates the dashboard as the day goes
 const UNDO_MS = 6000, UNDO_READER_MS = 20000; // time to undo a tick; longer with a screen reader
@@ -233,6 +233,7 @@ function Item({ text, p, kind, due, said, source, open, onPress, role = 'button'
   const [choosing, setChoosing] = useState(false);
   const { fontScale } = useWindowDimensions();
   const large = fontScale > 1.15; // then everything is stacked
+  const whole = large || wrap; // the second line is never cut
   const middle = (size) => ({ marginTop: Math.max(0, (T.small.lineHeight * fontScale - size) / 2) }); // of the first line
   const icon = 12 * Math.min(fontScale, 1.6);
   const quiet = onPress ? SILENT : {};
@@ -240,8 +241,8 @@ function Item({ text, p, kind, due, said, source, open, onPress, role = 'button'
   const facts = (p || kind) && (
     <View {...quiet} style={[s.facts, !large && s.flex]}>
       {p && <View style={[s.dot, middle(8)]}><Dot color={p.color} /></View>}
-      <Text style={[s.meta, s.shrink]} numberOfLines={wrap || large ? undefined : 1}>{(large ? [p?.name, kind] : [p?.name ?? kind]).filter(Boolean).join(', ')}</Text>
-      {p && kind && !large && <Text style={s.meta}>, {kind}</Text>}
+      <Text style={[s.meta, s.shrink]} numberOfLines={whole ? undefined : 1}>{(whole ? [p?.name, kind] : [p?.name ?? kind]).filter(Boolean).join(', ')}</Text>
+      {p && kind && !whole && <Text style={s.meta}>, {kind}</Text>}
     </View>
   );
   const linked = source?.date && source?.time;
@@ -311,8 +312,8 @@ function Gone({ items, label, verb, ticks, within }) {
     <>
       <TextButton label={`${shown ? 'Masquer' : 'Voir'} ${label} (${items.length})`} onPress={() => setShown(!shown)} accessibilityState={{ expanded: shown }} />
       {shown && items.map(({ t, p }, i) => ( // the finished tasks of older PCs have only a text and a date: they stay
-        <Item key={rowKey(p, t) + i} text={t.what} struck p={within ? undefined : p} kind={within ? saidLabel({ date: t.date }, verb) : undefined}
-          said={within ? undefined : saidLabel({ date: t.date }, verb)} right={t.since && <PutBack p={p} t={t} ticks={ticks} />} />
+        <Item key={rowKey(p, t) + i} text={t.what} struck p={within ? undefined : p} kind={saidLabel({ date: t.date }, verb)}
+          right={t.since && <PutBack p={p} t={t} ticks={ticks} />} />
       ))}
     </>
   );
@@ -386,7 +387,7 @@ function Morning({ data, seen, markSeen, ticks, open }) {
       )}
       {fresh.slice(0, room).map(({ p, x, kind, text, mark }) => (
         x.by === 'ai' ? ( // closed by the AI: it can be wrong
-          <Item key={mark} text={text} lines={2} kind={kind} wrap right={<PutBack p={p} t={x} ticks={ticks} />} onPress={() => open({ project: p.id })} spoken={p.name} />
+          <Item key={mark} text={text} lines={2} p={p} kind={kind[0].toLowerCase() + kind.slice(1)} wrap right={<PutBack p={p} t={x} ticks={ticks} />} onPress={() => open({ project: p.id })} />
         ) : (
           <Item key={mark} text={text} lines={2} p={p} kind={kind[0].toLowerCase() + kind.slice(1)} said={x.source && saidLabel(x)} source={x.source} open={open} onPress={() => open({ project: p.id })} />
         )
@@ -549,7 +550,7 @@ function CorrectName({ name, others, rename }) {
   return (
     <View style={s.correct}>
       <TextInput defaultValue={start.current} onChangeText={setTyped} style={s.search} autoFocus autoCorrect={false} autoCapitalize="words" maxLength={60} returnKeyType="done"
-        onSubmitEditing={() => next && next !== name && save()} cursorColor={C.text} selectionColor={C.line3} accessibilityLabel={`Vrai nom de ${name}`} />
+        onSubmitEditing={() => next && next !== name && save()} cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel={`Vrai nom de ${name}`} />
       <View style={s.chips}>
         <Tap on disabled={!next || next === name} onPress={save} style={s.chip} accessibilityState={{ disabled: !next || next === name }}><Text style={[s.chipText, (!next || next === name) && s.off]}>Enregistrer</Text></Tap>
         <Tap on onPress={() => setTyped(null)} style={s.chip}><Text style={s.chipText}>Annuler</Text></Tap>
@@ -586,13 +587,12 @@ function Person({ data, name, ticks, act, rename, reading }) {
   );
 }
 
-const TITLES = { projects: 'Projets', todo: 'À faire', activity: 'Journées', people: 'Personnes' };
 
 const places = new Map(); // where each tab was scrolled to, kept when the recorder replaces this screen
 
 // `trail`: pages opened from the tab (a project, a person, a day), last one on screen. A day covers the page it
-// was opened from, which stays as it was. `headed`: the title of a tab is drawn above, by App.js.
-export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair, onAi, headed }) {
+// was opened from, which stays as it was. The title of a tab is drawn above, by App.js.
+export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair, onAi }) {
   const { act, acts, seen, markSeen, error, loading, load } = store;
   const paired = !!pairing;
   const [query, setQuery] = useState('');
@@ -652,16 +652,12 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
 
   return (
     <View style={s.flex}>
-      <ScrollView ref={scroll} style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled"
+      <ScrollView ref={scroll} style={s.flex} contentContainerStyle={[s.content, page && s.page]} keyboardShouldPersistTaps="handled"
         onScroll={onScroll} onMomentumScrollEnd={onScroll} scrollEventThrottle={16} onContentSizeChange={onGrown} onScrollBeginDrag={() => { wanted.current = null; }}
         accessibilityElementsHidden={!!day} importantForAccessibility={day ? 'no-hide-descendants' : 'auto'}
         refreshControl={<RefreshControl refreshing={(loading && !!data) || (pulled && api.loading)} onRefresh={() => { setPulled(true); load(); api.load(); }} tintColor={C.dim} colors={[C.text]} progressBackgroundColor={C.raised} />}>
-        {page ? (
-          <TextButton label="‹ Retour" onPress={back} style={s.back} />
-        ) : !headed && (
-          <Text style={[s.title, s.gapBelow]} accessibilityRole="header">{TITLES[tab]}</Text>
-        )}
-        {error && data && tab !== 'activity' && <Text style={s.stale}>{error} {data.updated ? `Dernière version du ${shortDate(data.updated.slice(0, 10))}.` : ''}</Text>}
+        {page && <TextButton label="‹ Retour" onPress={back} style={s.back} />}
+        {error && data && tab !== 'activity' && <Text style={s.stale}>{error} {data.updated ? `Dernière version du ${shortDate(data.updated.slice(0, 10)).replace(/\.?$/, '.')}` : ''}</Text>}
 
         {!page && tab !== 'activity' && data && ['missing', 'refused'].includes(data.ai) && (
           <Tap on onPress={onAi} style={s.connect}>
@@ -686,7 +682,7 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
             {tab === 'projects' && (
               <>
                 <TextInput value={query} onChangeText={setQuery} placeholder="Chercher un projet, une personne, un mot"
-                  placeholderTextColor={C.dim} style={s.search} clearButtonMode="while-editing" autoCorrect={false} accessibilityLabel="Chercher" />
+                  placeholderTextColor={C.dim} style={s.search} clearButtonMode="while-editing" autoCorrect={false} cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Chercher" />
                 {!query.trim() && <Morning data={data} seen={seen} markSeen={markSeen} ticks={ticks} open={open} />}
                 <Projects data={data} ticks={ticks} query={query} open={open} />
                 {!!data.updated && <Text style={s.updated}>À jour des discussions du {shortDate(data.updated.slice(0, 10))}, {data.updated.slice(11, 16)}</Text>}
@@ -711,7 +707,8 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
 // Spacing: 4, 8, 12, 16, 24, 32. Text: the four sizes of T.
 const s = StyleSheet.create({
   flex: { flex: 1 },
-  content: { paddingTop: 16, paddingHorizontal: 20, paddingBottom: 88 }, // the undo bar never hides the end
+  content: { paddingTop: 8, paddingHorizontal: 20, paddingBottom: 88 }, // the undo bar never hides the end
+  page: { paddingTop: 16 },
   over: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg },
   bar: { position: 'absolute', left: 12, right: 12, bottom: 12, flexDirection: 'row', alignItems: 'center', paddingLeft: 16, borderRadius: 12, backgroundColor: C.line2 },
   undo: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 16, borderRadius: 12 },
@@ -734,7 +731,7 @@ const s = StyleSheet.create({
   avatar: { alignItems: 'center', justifyContent: 'center' },
   overlap: { marginLeft: -4, borderWidth: 1.5, borderColor: C.bg, width: 23, height: 23, borderRadius: 12 },
   lead: { ...T.body, color: C.text },
-  blocker: { marginBottom: 12, padding: 16, borderRadius: 12, backgroundColor: '#2a1515', gap: 4 },
+  blocker: { marginBottom: 12, padding: 16, borderRadius: 12, backgroundColor: C.redBg, gap: 4 },
   blockerTitle: { ...T.small, color: C.red, fontWeight: '600' },
   heading: { ...T.head, color: C.text, marginTop: 24, marginBottom: 4 },
   flat: { marginTop: 0, marginBottom: 0 },
@@ -763,7 +760,7 @@ const s = StyleSheet.create({
   putBack: { marginTop: -10 },
   more: { width: 44, height: 44, marginTop: -8, marginLeft: -12, marginRight: -20, paddingTop: 11, alignItems: 'center', gap: 3, borderRadius: 8 },
   moreOn: { backgroundColor: C.raised },
-  moreDot: { width: 3, height: 3, borderRadius: 1.5, backgroundColor: C.box },
+  moreDot: { width: 3, height: 3, borderRadius: 1.5, backgroundColor: C.dim },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginLeft: 34, paddingBottom: 12 },
   correct: { gap: 12, marginBottom: 12 },
   box: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: C.box, alignItems: 'center', justifyContent: 'center' },

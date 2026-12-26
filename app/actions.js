@@ -12,6 +12,8 @@ export function localIso(ms) {
     `.${pad(d.getMilliseconds(), 3)}${east < 0 ? '-' : '+'}${pad(Math.floor(off / 60))}:${pad(off % 60)}`;
 }
 
+// As the PC counts characters: half an emoji would make it refuse the decision.
+const short = (text) => [...text].slice(0, 300).join('');
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz0123456789';
 const newId = () => Array.from({ length: 16 }, () => LETTERS[Math.floor(Math.random() * LETTERS.length)]).join('');
 
@@ -23,7 +25,7 @@ export function newActs(list, last, now = Date.now()) {
 
 // to: 'done', 'refused' or 'open'. A value, never "the other one": received twice, it says the same thing.
 export const stateAct = (p, t, to) => ({
-  set: 'state', project: p.id, entry: t.id ?? null, text: t.what.slice(0, 300),
+  set: 'state', project: p.id, entry: t.id ?? null, text: short(t.what),
   source: t.source?.date && t.source.time ? { date: t.source.date, time: t.source.time } : null, to,
   ...(to === 'open' && t.by === 'ai' ? { seen: t.at } : {}), // what the AI had closed: that is put back, whatever this phone's time (a journey)
 });
@@ -40,7 +42,7 @@ export const unheard = (board, acts) => { const heard = new Set(board?.heard); r
 export const toSend = (acts, accepted) => inOrder(acts).slice(0, 200).filter((a) => !accepted.has(a.id));
 
 // The words of a task, in any order.
-const key = (text) => plain(text.slice(0, 300)).replace(/œ/g, 'oe').split(/[\s,;:.!?'’"«»()/…–—-]+/).filter(Boolean).sort().join(' ');
+const key = (text) => plain(short(text)).replace(/œ/g, 'oe').split(/[\s,;:.!?'’"«»()/…–—-]+/).filter(Boolean).sort().join(' ');
 const later = (t, at) => (t.source ? `${t.source.date}T${t.source.time}` > at.slice(0, 19) : t.since > at.slice(0, 10));
 const LISTS = ['mine', 'theirs', 'done', 'refused'];
 
@@ -68,7 +70,7 @@ function renamer(known, acts) {
 export function applyActs(board, acts) {
   const left = inOrder(unheard(board, acts));
   const projects = board.projects.map((p) => ({ ...p, ...Object.fromEntries(LISTS.map((l) => [l, [...(p[l] ?? [])]])) }));
-  const ids = new Map(projects.flatMap((p) => LISTS.flatMap((l) => p[l])).filter((t) => t.id).map((t) => [t.id, t.what.slice(0, 300)]));
+  const ids = new Map(projects.flatMap((p) => LISTS.flatMap((l) => p[l])).filter((t) => t.id).map((t) => [t.id, short(t.what)]));
 
   for (const a of left.filter((x) => x.set === 'state')) {
     const byId = a.entry && ids.get(a.entry) === a.text, words = key(a.text);

@@ -452,6 +452,8 @@ def take_acts(home, folder, board, erased, places):
     for f in folder.glob("act-*.json"):
         try:
             a = valid_act(f)
+        except OSError:  # the disk, not the act: at the next run
+            continue
         except Exception:  # said once: it does not come back
             (home / "bad-acts").mkdir(exist_ok=True)
             shutil.move(f, home / "bad-acts" / f.name)
@@ -527,9 +529,10 @@ def undo_erased(home, board, seen, erased):
         old["ai"] = board["ai"]
     for b in batches[first:]:
         seen -= set(b["files"])
-    for b in batches[first + 1:]:  # these versions hold what was erased
-        if b["before"]:
-            (home / "history" / b["before"]).unlink(missing_ok=True)
+    later = {b["before"] for b in batches[first + 1:]}  # these versions hold what was erased, those of batches already undone too
+    for f in (home / "history").glob("*.json"):
+        if f.name in later or f.name > (before or ""):
+            f.unlink()
     (home / "tail.json").unlink(missing_ok=True)
     save(home / "dashboard.json", old)
     save(home / "processed.json", sorted(seen))
@@ -628,6 +631,10 @@ def main():
     # Where the app reads it: the upload folder of its login (top of the inbox for the single-user login).
     own = DATA / "inbox" / args.owner
     public = (own if own.is_dir() else DATA / "inbox") / "dashboard.json"
+
+    answer = public.with_name("answer.json")  # the app deletes it once read, unless it stopped waiting: it holds what was said
+    if answer.exists() and datetime.now().timestamp() - answer.stat().st_mtime > 300:
+        answer.unlink(missing_ok=True)
 
     acts = []
 

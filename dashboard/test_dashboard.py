@@ -83,6 +83,7 @@ put = lambda name, value: (home / name).write_text(json.dumps(value))
 put("history/a.json", {"updated": "1", "projects": [], "next_id": 1})
 put("history/b.json", {"updated": "2", "projects": ["secret"]})
 put("history/c.json", {"updated": "3", "projects": ["secret"]})
+put("history/d.json", {"updated": "4", "projects": ["secret"]})  # of a batch undone by an earlier erasure
 put("batches.json", [{"before": "a.json", "files": ["1.json"]}, {"before": "b.json", "files": ["2.json", "3.json"]}, {"before": "c.json", "files": ["4.json"]}])
 put("tail.json", {})
 seen = {"0.json", "1.json", "2.json", "3.json", "4.json"}
@@ -90,7 +91,7 @@ assert dashboard.undo_erased(home, {}, seen, {"9.json"}) is None and len(seen) =
 put("history/b.json", {"updated": "2", "projects": ["before"]})
 old = dashboard.undo_erased(home, {"ai": "ok"}, seen, {"3.json"})
 assert old == {"updated": "2", "projects": ["before"], "ai": "ok"} and seen == {"0.json", "1.json"}
-assert not (home / "history/c.json").exists() and not (home / "tail.json").exists()
+assert {f.name for f in (home / "history").iterdir()} == {"a.json", "b.json"} and not (home / "tail.json").exists()
 assert json.loads((home / "batches.json").read_text()) == [{"before": "a.json", "files": ["1.json"]}]
 assert dashboard.undo_erased(home, old, seen, {"3.json"}) is None  # once is enough
 
@@ -336,6 +337,14 @@ send(act(1, "2026-12-24T18:00:00"))
 out = run()
 assert "act1" in shown()["heard"] and "Envoyer le devis à Mia" in whats(shown(), "done") and len(calls) == n and "devis" not in out and not list(box.glob("act-*"))
 assert json.loads((home / "dashboard.json").read_text()) == raw  # never corrected
+# An answer nobody came for does not stay: it holds what was said
+(box / "answer.json").write_text("{}")
+os.utime(box / "answer.json", (clock[0], clock[0]))
+run()
+assert (box / "answer.json").exists()
+os.utime(box / "answer.json", (0, 0))
+run()
+assert not (box / "answer.json").exists()
 works = False
 transcript("a.json", json.dumps(good))
 run()

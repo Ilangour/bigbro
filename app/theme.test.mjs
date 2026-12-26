@@ -16,12 +16,13 @@ test('contrast', () => {
     for (const on of ['bg', 'raised']) assert.ok(contrast(name, on) >= min, `${name} on ${on}: ${contrast(name, on).toFixed(2)}`);
   }
   assert.ok(contrast('text', 'recOn') >= 4.5, 'clock of the bar');
+  assert.ok(contrast('text', 'redBg') >= 7 && contrast('red', 'redBg') >= 4.5, 'what blocks');
   assert.ok(contrast('amber', 'line2') >= 4.5, 'microphone cut, in the bar');
 });
 
 test('screens use the shared colours and sizes', () => {
-  for (const f of ['App.js', 'Ai.js', 'Guide.js', 'Profile.js']) {
-    const styles = read(f).split('\n').filter((l) => !/^ {2}(clock|scanner|scanBar|scanText): /.test(l)).join('\n');
-    assert.doesNotMatch(styles, /fontSize: *\d|#[0-9a-f]{3,8}\b|C\.(accent|link)\b/, f);
+  for (const f of ['App.js', 'Ai.js', 'Guide.js', 'Profile.js', 'Dashboard.js', 'Days.js']) {
+    const styles = read(f).split('\n').filter((l) => !/^ {2}(clock|tick|scanner|scanBar|scanText): /.test(l)).join('\n');
+    assert.doesNotMatch(styles, /fontSize: *\d|#[0-9a-f]{3,8}\b/, f);
   }
 });

@@ -67,6 +67,8 @@ def cover(rows):
                 continue
             start = max(start, ends.get(recording, start))  # the parts before it may be dated later: it still follows them
             seconds = PART_S
+        if start.year > 9998:  # a phone clock gone mad: no day after it
+            continue
         end = ends[recording] = start + timedelta(seconds=seconds or 0)
         while start < end:
             stop = min(end, midnight(start) + timedelta(days=1))
@@ -123,7 +125,7 @@ def known_parts(problems):
             "SELECT name, started_at::timestamp, audio_seconds, name IN (SELECT file FROM segments WHERE owner = %(who)s) "
             "FROM files WHERE split_part(name, '/', 1) = %(who)s", {"who": who}).fetchall()
     rows = [(*part_of(name.rpartition("/")[2].removesuffix(".json")), start, seconds, "voice" if spoke else "quiet")
-            for name, start, seconds, spoke in read]
+            for name, start, seconds, spoke in read if not start or start.year < 9999]
     # Transcribed, not indexed yet: neither in the database nor a problem.
     done = {f"{p.parent.name}/{p.name}" for p in (rag.TRANSCRIPTS / who).glob("*.json")} - {name for name, *_ in read}
     rows += [(*part_of(name.rpartition("/")[2].removesuffix(".json")), None, None, "waiting") for name in done]
@@ -243,7 +245,9 @@ TO_COME = re.compile(rf"""\b(?: (?!(?:camera|opera|vera|samira|shakira|elvira|pe
 # The same letters without the accent as "arrivé", "passé": in the present only.
 PRESENT = re.compile(r"\b(?:arrive|passe|commence|ferme|rentre|mange|livre|demarre|termine|demenage|joue|travaille)s?\b")
 AUXILIARY = re.compile(r"\b(?:ai|as|a|avons|avez|ont|est|es|suis|sommes|etes|sont|ete|etait|etaient|avait|avaient)[ ](?:(?:bien|deja|pas|tout)[ ])?$"
-                       r"|\b(?:le|un|du|ce|mon|livre)[ ]$")
+                       r"|\b(?:le|un|du|de|ce|mon|livre)[ ]$")
+# "peux-tu me dire ce que...": said to the app, tells nothing of the day.
+POLITE = re.compile(r"^(?:est-ce que )?(?:tu peux|peux[- ]tu|tu pourrais|pourrais[- ]tu|fais[- ]moi)\b")
 OTHER_TIME = re.compile(r"\bprochaine?s?\b|\bdemain\b|\bannees?\b|\ban (?:dernier|passe)\b|\"")
 # "qu'est-ce qu'on a dit hier ?": nothing is left to search for.
 EMPTY_WORDS = set("a ai as avons ont on j je tu il elle nous vous m me l le la les de du des d c ce s se est etait qu que quoi "
@@ -315,6 +319,7 @@ def period_label(first, last, today, part=None):
 
 
 def to_come(q, text):
+    text = POLITE.sub(lambda m: " " * len(m[0]), text)  # same length as q
     return bool(TO_COME.search(text)) or any(
         "é" not in q[m.start():m.end()].lower() and not AUXILIARY.search(text[:m.start()]) for m in PRESENT.finditer(text))
 

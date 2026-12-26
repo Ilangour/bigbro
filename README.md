@@ -109,6 +109,10 @@ returns changes, which are checked before they are applied; the last 300 version
 and are taken at a later run: 2 minutes after the first failure, then 10, 30 and 60 (to try at once, delete
 `data/dashboard/<user>/retry.json`). A transcript that cannot be read is skipped and named in the journal.
 
+What the person decides in the app (a task done, "not for me", put back, a name corrected) is kept in
+`data/dashboard/<user>/acts.jsonl` and applied on top of Claude's board, which it never changes. Claude is told of it,
+so that a refused or finished task is not proposed again. Erasing a recording also takes its words out of that file.
+
 ```bash
 infra/dashboard/install-dashboard.sh yourname   # systemd user timer, or launchd on a Mac; no sudo
 journalctl --user -u bigbro-dashboard@yourname -f
@@ -117,7 +121,8 @@ journalctl --user -u bigbro-dashboard@yourname -f
 The same script turns on the answers: **run it again after updating an earlier install**. When someone asks for an
 answer in the app, and only then, their question and the passages the search has just shown them (30 at most) are
 sent to Claude, with the account of their dashboard. `dashboard/answer.py` starts as soon as `question.json` is in
-their upload folder, deletes it, and writes `answer.json` there about 3 seconds later. Claude only gives line numbers and
+their upload folder, deletes it, and writes `answer.json` there about 3 seconds later; the app deletes that once read. For someone
+else, run `add-user.sh` first: it creates that folder. Claude only gives line numbers and
 the script copies the real lines: a quote cannot be invented. The model is set with `ANSWER_MODEL` (default `sonnet`), the
 instructions are in `dashboard/answer.md`, and `dashboard/try_answers.py` measures a change to them (it uses your account).
 

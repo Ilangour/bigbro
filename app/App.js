@@ -429,9 +429,10 @@ export default function App() {
           {sent.slice(0, SENT_SHOWN).map((n) => (
             <View key={n} style={s.row} accessible><Text style={[s.received, s.flex]}>{partLabel(n)}</Text><Text style={s.muted}>Reçu</Text></View>
           ))}
+          {sent.length > SENT_SHOWN && <Text style={s.muted}>Et d’autres avant.</Text>}
         </ScrollView>
       ) : (
-        <Dashboard key={pairing ? accountId(pairing) : 'none'} headed tab={tab} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} onAi={() => setAi(true)} />
+        <Dashboard key={pairing ? accountId(pairing) : 'none'} tab={tab} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} onAi={() => setAi(true)} />
       )}
       <View style={s.tabs}>
         <Tab name="projects" on={tab === 'projects'} onPress={go} />
@@ -513,7 +514,7 @@ const s = StyleSheet.create({
   screen: { flex: 1, paddingTop: TOP, backgroundColor: C.bg },
   pressed: { backgroundColor: C.raised },
   header: { height: 52, flexDirection: 'row', alignItems: 'center', paddingLeft: 20, paddingRight: 10 },
-  title: { ...T.title, color: C.text },
+  title: { ...T.title, lineHeight: undefined, color: C.text }, // see tabText
   profile: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   icon: { width: 24, height: 24 },
   over: { position: 'absolute' },
@@ -524,7 +525,7 @@ const s = StyleSheet.create({
   top: { minHeight: 96, justifyContent: 'center' },
   clock: { color: C.text, fontSize: 64, fontWeight: '300', letterSpacing: -2, fontVariant: ['tabular-nums'] },
   clockOff: { color: C.box },
-  cut: { ...T.title, color: C.amber, textAlign: 'center' },
+  cut: { ...T.title, lineHeight: undefined, color: C.amber, textAlign: 'center' },
   ring: { width: 92, height: 92, borderRadius: 46, borderWidth: 4, borderColor: C.text, alignItems: 'center', justifyContent: 'center' },
   start: { width: 74, height: 74, borderRadius: 37, backgroundColor: C.rec },
   stop: { width: 34, height: 34, borderRadius: 7, backgroundColor: C.rec },

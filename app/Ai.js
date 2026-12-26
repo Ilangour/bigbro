@@ -1,13 +1,10 @@
 // "Mon IA": the person connects their own AI, which fills their dashboard. The key goes straight to the PC
 // (which moves it to its secrets folder); the phone does not keep it.
 import { useEffect, useState } from 'react';
-import { BackHandler, Linking, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { BackHandler, Linking, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { accountName, basicAuth, looksLikeKey } from './logic';
-import { Button, C, T, TOP } from './theme';
-
-// iOS draws the cursor in this colour and lightens it for the background; Android paints it behind the text as it is.
-const SELECTION = Platform.OS === 'ios' ? C.text : C.line3;
+import { Button, C, SELECTION, T, TOP } from './theme';
 
 export const AI_STATE = {
   missing: 'Aucune IA branchée : ton tableau de bord attend.',

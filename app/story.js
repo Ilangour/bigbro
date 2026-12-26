@@ -91,7 +91,7 @@ export function coverLabel(cover) {
 
 // The discussions that began that day, in its order: [{ id, e, p, hours }].
 export const talksOf = (board, date) => (board?.projects ?? [])
-  .flatMap((p) => (p.episodes ?? []).filter((e) => e.date === date)
+  .flatMap((p) => (p.episodes ?? []).filter((e) => e.date === date && e.start)
     .map((e) => ({ id: `${p.id}|${e.start}|${e.title}`, e, p, hours: `${clock(e.start)}${e.end ? ` à ${clock(e.end)}` : ''}` })))
   .sort((x, y) => seconds(x.e.start) - seconds(y.e.start));
 
@@ -111,11 +111,12 @@ export function summedUpTo(board, date, turns) {
 
 // The text with the titles of the discussions at their hour, and what is missing at its place:
 // [{ kind: 'turn', i, turn } | { kind: 'talk', talk } | { kind: 'gap', state, text }].
-// A gap goes where it ends: hours of the cover have no seconds, the last words before it could come after its start.
+// A gap goes by its middle: hours of the cover are rounded to the minute, words can come just after its start or
+// just before its end.
 export function rowsOf(turns, { talks = [], cover, unheard } = {}) {
   if (!turns.length) return [];
   const rows = [
-    ...recorded(cover).filter((x) => worth(x, PAUSE_S)).map((x) => ({ at: x.b, kind: 'gap', state: x.state, text: SAY[x.state]([x]) })),
+    ...recorded(cover).filter((x) => worth(x, PAUSE_S)).map((x) => ({ at: (x.a + x.b) / 2, kind: 'gap', state: x.state, text: SAY[x.state]([x]) })),
     ...talks.map((talk) => ({ at: seconds(talk.e.start), kind: 'talk', talk })),
     ...(unheard ?? []).filter(([, s]) => s >= UNHEARD_S).map(([time, s]) => ({
       at: seconds(time), kind: 'gap', state: 'unheard', text: `On a parlé ici, mais c’était trop loin ou trop bas pour l’écrire (${s < 60 ? `${Math.round(s)} s` : spoken(s)})`,

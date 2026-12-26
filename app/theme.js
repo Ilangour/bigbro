@@ -7,8 +7,8 @@ export const C = {
   bg: '#121211', raised: '#1d1c1b', line2: '#2d2b29', line3: '#4d4a46', box: '#77736c', // box: 3.9:1 on bg, for the edge of a control
   text: '#f4f2ee', soft: '#d2cec7', dim: '#9a958d',
   green: '#5fb987', amber: '#e8b84a', red: '#f47a70',
+  redBg: '#2a1515', // behind what blocks a project
   rec: '#e5484d', recOn: '#c9363b', // recOn: under the clock (text on it: 4.6:1)
-  accent: '#f4f2ee', link: '#f4f2ee', // copies of text, until Dashboard.js and Days.js no longer read them: then remove
 };
 // The only text sizes of the app, with the clock of the recorder.
 export const T = {
@@ -18,6 +18,8 @@ export const T = {
   small: { fontSize: 14, lineHeight: 20 },
   tab: { fontSize: 12, lineHeight: 16 },
 };
+// iOS draws the cursor in this colour and lightens it for the background; Android paints it behind the text as it is.
+export const SELECTION = Platform.OS === 'ios' ? C.text : C.line3;
 export const HEALTH = {
   on: { label: 'En bonne voie', color: C.green },
   risk: { label: 'À surveiller', color: C.amber },
@@ -61,7 +63,7 @@ export function Button({ label, onPress, quiet, opens, back, erase, off, style }
 const s = StyleSheet.create({
   button: { minHeight: 48, borderRadius: 12, paddingVertical: 13, paddingHorizontal: 16, alignItems: 'center', backgroundColor: C.text },
   label: { ...T.head, color: C.bg, textAlign: 'center' },
-  off: { backgroundColor: C.raised },
+  off: { backgroundColor: C.bg, borderWidth: 1, borderColor: C.line3 }, // not the ground of a text field
   offLabel: { color: C.dim },
   quiet: { alignSelf: 'flex-start', minHeight: 44, paddingVertical: 11, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 8 },
   quietLabel: { ...T.head, color: C.text },

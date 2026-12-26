@@ -21,11 +21,11 @@ from dashboard import DATA, HERE, account_of, save
 MODEL = os.environ.get("ANSWER_MODEL", "sonnet")
 MAX_BYTES, MAX_PASSAGES, MAX_QUESTION = 200_000, 30, 200
 MAX_AGE_S = 5 * 60   # older: nobody waits for the answer any more
-LIMIT_S = 60
+LIMIT_S = 50         # the app waits 60 s
 NONE = "Je ne l'ai pas trouvé dans tes enregistrements."  # as in answer.md
 DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
-REFS = re.compile(r"\s*\[\s*\d+(?:\s*[,;–-]\s*\d+)*\s*\]")
+REFS = re.compile(r"\s*\[\s*(?:lignes?\s+)?\d+(?:\s*(?:[,;–-]|et)\s*\d+)*\s*\]")
 
 
 class Failed(Exception):
@@ -74,6 +74,7 @@ def sourced(text, lines):
         return " " * bool(here) + "".join(f"[{order.index(n) + 1}]" for n in here)
     bare = " ".join(REFS.sub("", text).replace("’", "'").strip(" «»\"\n").split())
     text = re.sub(r"\]\s+\[", "][", REFS.sub(renumber, text)).strip()
+    text = re.sub(r"\bSPEAKER_\d+", "une voix sans nom", re.sub(r"\s*\(SPEAKER_\d+\)", "", text))  # our labels, not words for a person
     if not order or bare == NONE:
         return None
     return {"text": text, "sources": [{"n": i, "start": str(lines[n - 1][0]), "who": lines[n - 1][1], "text": lines[n - 1][2]}

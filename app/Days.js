@@ -10,7 +10,7 @@ import {
   answerTo, asksSomething, bestLine, daysIn, locate, markedText, momentsOf, peopleIn, pieces, proofOf, questionFile, showsWho, wordsOf,
 } from './search';
 import { bornOn, coverLabel, isAmber, lengths, missingOf, onPhone, rowsOf, seconds, stripOf, summedUpTo, talksOf } from './story';
-import { C, T } from './theme';
+import { C, SELECTION, T } from './theme';
 
 const cached = (pairing, path) => new File(cacheDir(pairing), `api-${path.replace(/[^a-z0-9-]/g, '_')}.json`);
 const readCache = (pairing, path) => { try { const f = cached(pairing, path); return f.exists ? JSON.parse(f.textSync()) : null; } catch { return null; } };
@@ -55,7 +55,7 @@ export function useApi(pairing, path) {
 export function SearchBox({ query, setQuery, label }) {
   return (
     <TextInput value={query} onChangeText={setQuery} placeholder={label} placeholderTextColor={C.dim} style={s.search}
-      clearButtonMode="while-editing" returnKeyType="search" autoCorrect={false} accessibilityLabel={label} />
+      clearButtonMode="while-editing" returnKeyType="search" autoCorrect={false} cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel={label} />
   );
 }
 
@@ -235,6 +235,9 @@ export function Day({ pairing, date, from, find, board, open, onBack }) {
   const shown = useMemo(() => rows.slice(first), [rows, first]);
   const summed = summedUpTo(board, date, turns);
 
+  // Back from a discussion or a sentence, the page is where it was left.
+  const reached = useRef(0);
+  const offset = useMemo(() => ({ x: 0, y: place ? 0 : reached.current }), [place]);
   const back = place?.inside ? () => setPlace(null) : onBack;
   useEffect(() => { // added after the one of the dashboard, so called first
     if (!place?.inside) return undefined;
@@ -249,7 +252,7 @@ export function Day({ pairing, date, from, find, board, open, onBack }) {
     <>
       {talks.length > 0 && <Text style={s.heading} accessibilityRole="header">Discussions</Text>}
       {talks.map(({ id, e, hours }) => {
-        const others = (e.people ?? []).filter((n) => n !== data.me).map((n) => speakerName(n));
+        const others = (e.people ?? []).filter((n) => n.toLowerCase() !== data.me).map((n) => speakerName(n));
         return (
           <Row key={id} onPress={() => setPlace({ talk: id, inside: true })} style={s.entry}>
             <Text style={s.strong}>{e.title}</Text>
@@ -267,6 +270,7 @@ export function Day({ pairing, date, from, find, board, open, onBack }) {
   return (
     <FlatList key={place ? place.talk ?? `${place.from}${place.find ?? ''}` : 'day'} data={shown} keyExtractor={(row, i) => `${row.kind}${row.i ?? `-${first + i}`}`}
       contentContainerStyle={s.content} refreshing={loading && !!data} onRefresh={load} initialNumToRender={20}
+      contentOffset={offset} scrollEventThrottle={16} onScroll={(e) => { if (!place) reached.current = e.nativeEvent.contentOffset.y; }}
       ListHeaderComponent={
         <View>
           <Pressable onPress={back} style={s.back} accessibilityRole="button"><Text style={s.link}>‹ Retour</Text></Pressable>

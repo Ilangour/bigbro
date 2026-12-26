@@ -160,6 +160,7 @@ for q, since in [
     ("ce que je dois faire d'après la réunion d'hier", "2026-12-24"), ("hier Marc a dit qu'il viendra", "2026-12-24"),
     ("le plombier vient, dit lundi dernier", "2026-12-21"), ("qui doit payer, la semaine dernière", "2026-12-14"),
     ("ce qu'il faut acheter, il y a 3 jours", "2026-12-22"), ("Marc a appelé le 17 octobre", "2026-10-17"),
+    ("peux-tu me dire ce que Paul a dit lundi", "2026-12-21"), ("fais-moi un résumé de lundi", "2026-12-21"), ("le mot de passe donné lundi", "2026-12-21"),
     ("où on en était ce matin", "2026-12-25T00:00"), ("on a signé en octobre", "2026-10-01")]:
     got = find_period(q, FRIDAY)[1]
     assert got and got["since"] == since, (q, got)
@@ -297,6 +298,7 @@ assert one((A, 1, at("08:02:10"), 20, "voice"), (B, 1, at("09:00"), 60, "quiet")
 # Overlap (two phones): in order, never on top of each other. Undated names are left out.
 got = one((A, 1, at("08:00"), 1800, "voice"), (B, 1, at("08:10"), 300, "quiet"), (C, 1, at("08:20"), 900, "quiet"), ("memo", 2, None, None, "waiting"))
 assert got == [["08:00", "08:30", "voice"], ["08:30", "08:35", "quiet"]], got
+assert cover([("9999-12-31_10-00-00", 1, None, None, "waiting")]) == {}  # a phone clock gone mad
 assert cover([]) == {} and cover([("memo", 1, None, None, "waiting"), (A, 1, at("08:00"), None, "quiet")]) == {}
 
 
