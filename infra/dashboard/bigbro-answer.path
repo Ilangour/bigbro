@@ -1,0 +1,10 @@
+# Template: install-dashboard.sh writes one per user, bigbro-answer-<user>.path, with their upload folder.
+[Unit]
+Description=BigBro questions of @OWNER@
+
+[Path]
+PathExists=@FOLDER@/question.json
+Unit=bigbro-answer@@OWNER@.service
+
+[Install]
+WantedBy=paths.target

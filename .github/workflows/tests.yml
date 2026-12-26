@@ -15,14 +15,16 @@ jobs:
         run: |
           pip install "numpy==2.5.5"
           python test_assign.py
-      - name: RAG (passages, fusion, dates, upload gaps)
+      - name: RAG (passages, fusion, dates, upload gaps, queue, what a day holds)
         working-directory: rag
         run: |
           pip install "mcp==2.3.0" "psycopg[binary]==3.3.9"
           python test_rag.py
-      - name: Dashboard (applying Claude's changes)
+      - name: Dashboard (applying Claude's changes, answers with real lines)
         working-directory: dashboard
-        run: python test_dashboard.py
+        run: |
+          python test_dashboard.py
+          python test_answer.py
       - name: Health check (alerts)
         run: infra/compose/test_check.sh
       - name: App (part names, pairing, upload decisions)

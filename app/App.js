@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import {
   AudioQuality, IOSOutputFormat, requestNotificationPermissionsAsync, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder,
@@ -16,7 +16,7 @@ import Dashboard, { useDashboard } from './Dashboard';
 import Guide from './Guide';
 import Ai from './Ai';
 import Profile from './Profile';
-import { BOTTOM, C, TOP } from './theme';
+import { BOTTOM, Button, C, Press, T, TOP } from './theme';
 
 // Speech for Whisper: mono, 16 kHz (what the transcriber decodes to anyway), AAC in .m4a.
 const OPTIONS = {
@@ -385,65 +385,65 @@ export default function App() {
   const cut = recording?.since;
   const elapsed = recording && !cut && mmss(now - recording.startMs);
   const erasable = elapsed || partsToErase(mine(), now).names.length > 0;
+  const problems = [...new Set(waiting.map((n) => errors[n]).filter(Boolean))]; // the same one for every part when the PC is off
   const go = (t) => { setTab(t); setTrail([]); };
   return (
     <View style={s.screen}>
       <StatusBar style="light" />
+      {!trail.length && (
+        <View style={s.header}>
+          <Text style={[s.title, s.flex]} numberOfLines={1} maxFontSizeMultiplier={1.5} accessibilityRole="header">{TITLES[tab]}</Text>
+          <Pressable onPress={() => setProfile(true)} style={({ pressed }) => [s.profile, pressed && s.pressed]} accessibilityRole="button" accessibilityLabel="Profil">
+            <View aria-hidden><Image source={PROFILE} style={s.icon} tintColor={C.soft} fadeDuration={0} /></View>
+          </Pressable>
+        </View>
+      )}
       {tab === 'record' ? (
         <ScrollView style={s.flex} contentContainerStyle={s.content}>
-          <View style={s.head}>
-            <Text style={[s.title, s.flex]} accessibilityRole="header">Enregistrer</Text>
-            <Pressable onPress={() => setProfile(true)} style={s.link} accessibilityRole="button"><Text style={s.linkText}>Profil</Text></Pressable>
-          </View>
           <View style={s.recorder}>
             <View style={s.top}>
               {cut
-                ? <Text style={s.cut} accessibilityLiveRegion="polite">Micro coupé depuis {hhmm(cut)}</Text>
-                : <Text style={[s.clock, !recording && s.clockOff]}>{elapsed || '0:00'}</Text>}
+                ? <Text style={s.cut} maxFontSizeMultiplier={1.5} accessibilityLiveRegion="polite">Micro coupé depuis {hhmm(cut)}</Text>
+                : <Text style={[s.clock, !recording && s.clockOff]} maxFontSizeMultiplier={1.2}>{elapsed || '0:00'}</Text>}
             </View>
-            <Pressable onPress={onRecordPress} style={({ pressed }) => [s.ring, cut && s.ringCut, pressed && s.pressed]}
-              accessibilityRole="button" accessibilityLabel={recording ? "Arrêter l'enregistrement" : 'Enregistrer'}>
+            <Press onPress={onRecordPress} style={[s.ring, cut && s.ringCut]} accessibilityLabel={recording ? "Arrêter l'enregistrement" : 'Enregistrer'}>
               <View style={[recording ? s.stop : s.start, cut && s.stopCut]} />
-            </Pressable>
+            </Press>
             <Text style={s.hint}>{cut
               ? 'BigBro réessaie. Garde l’appli ouverte pour reprendre plus vite.'
               : recording ? `Partie ${recording.part} en cours. Tu peux verrouiller l'écran.`
               : "Envoyé à ton PC toutes les 15 minutes, même écran verrouillé."}</Text>
           </View>
-          {erasable && (
-            <Pressable onPress={onErasePress} style={[s.link, s.center]} accessibilityRole="button">
-              <Text style={s.linkText}>Effacer les 15 dernières minutes</Text>
-            </Pressable>
-          )}
+          {erasable && <Button quiet erase label="Effacer les 15 dernières minutes" onPress={onErasePress} style={s.center} />}
           {notice && <Text style={s.notice}>{notice}</Text>}
 
           <Text style={s.section}>Envois</Text>
-          {waiting.length === 0 && <Text style={s.muted}>{sent.length ? 'Tout est arrivé sur ton PC.' : 'Rien en attente.'}</Text>}
+          {waiting.length === 0 && <Text style={[s.muted, sent.length > 0 && s.ok]}>{sent.length ? 'Tout est arrivé sur ton PC.' : 'Rien en attente.'}</Text>}
+          {problems.map((x) => <Text key={x} style={s.notice}>{x}</Text>)}
           {waiting.map((n) => (
-            <View key={n} style={s.row}>
-              <View style={s.flex}><Text style={s.rowText}>{partLabel(n)}</Text>{errors[n] && <Text style={s.notice}>{errors[n]}</Text>}</View>
-              <Text style={s.muted}>{sending ? 'Envoi…' : 'En attente'}</Text>
+            <View key={n} style={s.row} accessible>
+              <Text style={[s.waiting, s.flex]}>{partLabel(n)}</Text>
+              <Text style={[s.waitingState, !sending && errors[n] && s.late]}>{sending ? 'Envoi…' : 'En attente'}</Text>
             </View>
           ))}
-          {sent.map((n) => (
-            <View key={n} style={s.row}><Text style={[s.rowText, s.flex]}>{partLabel(n)}</Text><Text style={s.ok}>Reçu</Text></View>
+          {sent.slice(0, SENT_SHOWN).map((n) => (
+            <View key={n} style={s.row} accessible><Text style={[s.received, s.flex]}>{partLabel(n)}</Text><Text style={s.muted}>Reçu</Text></View>
           ))}
+          {sent.length > SENT_SHOWN && <Text style={s.muted}>Et d’autres avant.</Text>}
         </ScrollView>
       ) : (
         <Dashboard key={pairing ? accountId(pairing) : 'none'} tab={tab} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} onAi={() => setAi(true)} />
       )}
       <View style={s.tabs}>
-        <Tab label="Projets" on={tab === 'projects'} onPress={() => go('projects')} />
-        <Tab label="À faire" on={tab === 'todo'} onPress={() => go('todo')} />
+        <Tab name="projects" on={tab === 'projects'} onPress={go} />
+        <Tab name="todo" on={tab === 'todo'} onPress={go} />
         {/* Opens the recorder, never stops it: a stray tap must not end the day's recording. */}
-        <Pressable onPress={() => go('record')} style={s.tab} accessibilityRole="tab"
+        <Press onPress={() => go('record')} outer={s.micTab} style={[s.mic, elapsed && s.micOn, cut && s.micCut]} accessibilityRole="tab"
           accessibilityLabel={cut ? 'Micro coupé, BigBro réessaie' : recording ? 'Enregistrement en cours' : 'Enregistrer'} accessibilityState={{ selected: tab === 'record' }}>
-          <View style={[s.mic, elapsed && s.micOn, cut && s.micCut]}>
-            {recording ? <Text style={[s.micTime, cut && s.micCutText]} maxFontSizeMultiplier={1.2}>{cut ? 'Coupé' : elapsed}</Text> : <View style={s.micDot} />}
-          </View>
-        </Pressable>
-        <Tab label="Journées" on={tab === 'activity'} onPress={() => go('activity')} />
-        <Tab label="Personnes" on={tab === 'people'} onPress={() => go('people')} />
+          {recording ? <Text style={[s.micTime, cut && s.micCutText]} maxFontSizeMultiplier={1.2}>{cut ? 'Coupé' : elapsed}</Text> : <View style={s.micDot} />}
+        </Press>
+        <Tab name="activity" on={tab === 'activity'} onPress={go} />
+        <Tab name="people" on={tab === 'people'} onPress={go} />
       </View>
     </View>
   );
@@ -452,9 +452,24 @@ export default function App() {
 // "2026-12-24_10-49-00 1.m4a" -> "10:49, partie 1"
 const partLabel = (n) => `${n.slice(11, 16).replace('-', ':')}, partie ${n.slice(20).replace('.m4a', '')}`;
 
-const Tab = ({ label, on, onPress }) => (
-  <Pressable onPress={onPress} style={s.tab} accessibilityRole="tab" accessibilityState={{ selected: on }}>
-    <Text style={[s.tabText, on && s.tabOn]} numberOfLines={1} maxFontSizeMultiplier={1.2}>{label}</Text>
+const TITLES = { projects: 'Projets', todo: 'À faire', record: 'Enregistrer', activity: 'Journées', people: 'Personnes' };
+const SENT_SHOWN = 5;
+const PROFILE = require('./assets/icons/profile.png');
+const ICONS = { // idle, active
+  projects: [require('./assets/icons/folder.png'), require('./assets/icons/folder-on.png')],
+  todo: [require('./assets/icons/todo.png'), require('./assets/icons/todo-on.png')],
+  activity: [require('./assets/icons/days.png'), require('./assets/icons/days-on.png')],
+  people: [require('./assets/icons/people.png'), require('./assets/icons/people-on.png')],
+};
+
+// Both drawings stay mounted: changing the source of one image would leave it empty while the other loads.
+const Tab = ({ name, on, onPress }) => (
+  <Pressable onPress={() => onPress(name)} style={({ pressed }) => [s.tab, pressed && s.pressed]} accessibilityRole="tab" accessibilityState={{ selected: on }}>
+    <View style={s.icon} aria-hidden>
+      <Image source={ICONS[name][0]} style={[s.icon, on && s.hidden]} tintColor={C.dim} fadeDuration={0} />
+      <Image source={ICONS[name][1]} style={[s.icon, s.over, !on && s.hidden]} tintColor={C.text} fadeDuration={0} />
+    </View>
+    <Text style={[s.tabText, on && s.tabOn]} numberOfLines={1} maxFontSizeMultiplier={1.2}>{TITLES[name]}</Text>
   </Pressable>
 );
 
@@ -468,8 +483,8 @@ function Scanner({ onPaired, onCancel }) {
     return (
       <View style={s.ask}>
         <Text style={s.text}>BigBro a besoin de la caméra pour lire le QR code du PC.</Text>
-        <Pressable onPress={requestPermission} style={s.button}><Text style={s.buttonText}>Autoriser</Text></Pressable>
-        <Pressable onPress={onCancel} style={s.link}><Text style={s.linkText}>Annuler</Text></Pressable>
+        <Button label="Autoriser" onPress={requestPermission} />
+        <Button quiet label="Annuler" onPress={onCancel} />
       </View>
     );
   }
@@ -488,7 +503,7 @@ function Scanner({ onPaired, onCancel }) {
         }} />
       <View style={s.scanBar}>
         <Text style={s.scanText}>{error ?? 'Vise le QR code affiché sur le PC'}</Text>
-        <Pressable onPress={onCancel} style={s.link}><Text style={[s.linkText, s.scanText]}>Annuler</Text></Pressable>
+        <Pressable onPress={onCancel} style={s.scanCancel} accessibilityRole="button"><Text style={[s.scanText, s.strong]}>Annuler</Text></Pressable>
       </View>
     </View>
   );
@@ -497,45 +512,53 @@ function Scanner({ onPaired, onCancel }) {
 const s = StyleSheet.create({
   flex: { flex: 1 },
   screen: { flex: 1, paddingTop: TOP, backgroundColor: C.bg },
-  ask: { flex: 1, backgroundColor: C.bg, justifyContent: 'center', padding: 24, gap: 12 },
-  content: { paddingTop: 16, paddingHorizontal: 20, paddingBottom: 40 },
-  title: { color: C.text, fontSize: 30, fontWeight: '700', letterSpacing: -0.6 },
-  recorder: { alignItems: 'center', paddingVertical: 36, gap: 28 },
+  pressed: { backgroundColor: C.raised },
+  header: { height: 52, flexDirection: 'row', alignItems: 'center', paddingLeft: 20, paddingRight: 10 },
+  title: { ...T.title, lineHeight: undefined, color: C.text }, // see tabText
+  profile: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  icon: { width: 24, height: 24 },
+  over: { position: 'absolute' },
+  hidden: { opacity: 0 },
+  content: { paddingHorizontal: 20, paddingBottom: 40 },
+  recorder: { alignItems: 'center', paddingVertical: 32, gap: 24 },
+  // As high as the clock, or two lines of text, at any text size: the button stays under the finger when one replaces the other.
+  top: { minHeight: 96, justifyContent: 'center' },
   clock: { color: C.text, fontSize: 64, fontWeight: '300', letterSpacing: -2, fontVariant: ['tabular-nums'] },
-  clockOff: { color: C.line3 },
-  top: { minHeight: 85, justifyContent: 'center' }, // the button stays under the finger when the clock gives way to text
-  cut: { color: C.amber, fontSize: 26, fontWeight: '600', letterSpacing: -0.4, textAlign: 'center' },
+  clockOff: { color: C.box },
+  cut: { ...T.title, lineHeight: undefined, color: C.amber, textAlign: 'center' },
   ring: { width: 92, height: 92, borderRadius: 46, borderWidth: 4, borderColor: C.text, alignItems: 'center', justifyContent: 'center' },
-  start: { width: 74, height: 74, borderRadius: 37, backgroundColor: '#e5484d' },
-  stop: { width: 34, height: 34, borderRadius: 7, backgroundColor: '#e5484d' },
-  ringCut: { borderColor: C.line3 },
+  start: { width: 74, height: 74, borderRadius: 37, backgroundColor: C.rec },
+  stop: { width: 34, height: 34, borderRadius: 7, backgroundColor: C.rec },
+  ringCut: { borderColor: C.box },
   stopCut: { backgroundColor: C.text },
-  pressed: { opacity: 0.6 },
-  hint: { color: C.dim, fontSize: 15, lineHeight: 21, textAlign: 'center', maxWidth: 280 },
-  notice: { color: C.amber, fontSize: 14, lineHeight: 20 },
-  section: { color: C.text, fontSize: 19, fontWeight: '600', marginTop: 28, marginBottom: 8 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
-  rowText: { color: C.soft, fontSize: 16, fontVariant: ['tabular-nums'] },
-  muted: { color: C.dim, fontSize: 15, lineHeight: 21 },
-  ok: { color: C.green, fontSize: 15 },
-  text: { color: C.text, fontSize: 17, lineHeight: 25 },
-  head: { flexDirection: 'row', alignItems: 'center' },
+  hint: { ...T.body, color: C.dim, textAlign: 'center', maxWidth: 300 },
   center: { alignSelf: 'center' },
-  button: { backgroundColor: C.accent, paddingVertical: 15, borderRadius: 12, alignItems: 'center' },
-  buttonText: { color: '#fff', fontSize: 17, fontWeight: '600' },
-  link: { paddingVertical: 14 },
-  linkText: { color: C.link, fontSize: 16, fontWeight: '500' },
-  tabs: { flexDirection: 'row', paddingTop: 8, paddingBottom: BOTTOM, paddingHorizontal: 6, backgroundColor: '#141517', borderTopWidth: StyleSheet.hairlineWidth, borderColor: C.line2 },
-  tab: { flex: 1, height: 48, alignItems: 'center', justifyContent: 'center' },
-  tabText: { color: C.dim, fontSize: 13, fontWeight: '500' },
-  tabOn: { color: C.text, fontWeight: '700' },
+  notice: { ...T.small, color: C.amber },
+  section: { ...T.head, color: C.text, marginTop: 24, marginBottom: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },
+  waiting: { ...T.body, color: C.text, fontVariant: ['tabular-nums'] },
+  waitingState: { ...T.small, color: C.soft },
+  late: { color: C.amber },
+  received: { ...T.body, color: C.dim, fontVariant: ['tabular-nums'] },
+  muted: { ...T.small, color: C.dim },
+  ok: { color: C.green },
+  strong: { fontWeight: '600' },
+  tabs: { flexDirection: 'row', paddingTop: 8, paddingBottom: BOTTOM, paddingHorizontal: 4, backgroundColor: C.bg, borderTopWidth: StyleSheet.hairlineWidth, borderColor: C.line2 },
+  tab: { flex: 1, height: 48, gap: 2, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  tabText: { ...T.tab, lineHeight: undefined, color: C.dim }, // the line height grows past maxFontSizeMultiplier and pushes the icon up
+  tabOn: { color: C.text, fontWeight: '600' },
+  micTab: { width: 68, height: 48, alignItems: 'center', justifyContent: 'center' }, // narrower than a tab: leaves room for the longest word
   mic: { width: 60, height: 44, borderRadius: 22, backgroundColor: C.line2, alignItems: 'center', justifyContent: 'center' },
-  micOn: { backgroundColor: '#c9363b' },
+  micOn: { backgroundColor: C.recOn },
   micCut: { borderWidth: 1.5, borderColor: C.amber },
   micCutText: { color: C.amber },
-  micDot: { width: 18, height: 18, borderRadius: 9, backgroundColor: '#e5484d' },
-  micTime: { color: '#fff', fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  micDot: { width: 18, height: 18, borderRadius: 9, backgroundColor: C.rec },
+  micTime: { ...T.tab, color: C.text, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  ask: { flex: 1, backgroundColor: C.bg, justifyContent: 'center', padding: 20, gap: 12 },
+  text: { ...T.body, color: C.text },
+  // Over the picture of the camera: plain black and white.
   scanner: { flex: 1, backgroundColor: '#000' },
   scanBar: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: 24, paddingBottom: 40, backgroundColor: 'rgba(0,0,0,0.6)' },
-  scanText: { color: '#fff', fontSize: 16, textAlign: 'center' },
+  scanText: { ...T.body, color: '#fff', textAlign: 'center' },
+  scanCancel: { minHeight: 48, justifyContent: 'center' },
 });

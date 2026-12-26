@@ -1,6 +1,8 @@
 """Checks the grouping into passages, the fusion of scores, the periods named in a search, the moments:
 docker compose -f infra/compose/compose.yml run --rm --no-deps rag python test_rag.py"""
-from datetime import datetime
+import tempfile
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from rag import WORDS_WEIGHT, ToolError, build_passages, fuse, parse_when, upload_gaps
 
@@ -139,6 +141,30 @@ for q in ["la planète mars", "qui passe le mardi", "tous les mardis", "le ména
           "8 mai 1945", "mardi 8 mai 1945", "8 mai 45", "en octobre 1998", "fin mai 1945"]:
     assert find_period(q, FRIDAY) == (q, None), (q, find_period(q, FRIDAY))
 
+# To come, a habit or a deadline: said on another day, no filter.
+for q in ["le plombier vient vendredi", "quand Paul arrive lundi", "le chauffagiste passe mardi matin", "qui viendra samedi",
+          "Marc doit rendre le dossier vendredi", "il faut rappeler la banque lundi", "on part mercredi", "je vais chez le dentiste jeudi",
+          "ce qu'il y aura à la réunion de lundi", "le train partira dimanche soir", "la livraison est prévue mardi",
+          "à quelle heure est la réunion vendredi", "quand est l'entretien lundi", "j'ai rendez-vous mercredi", "on a une réunion jeudi",
+          "que dois-je faire aujourd'hui", "le technicien passe ce soir", "ce qu'on pourrait faire cette semaine",
+          "on mange toujours chez mamie dimanche", "d'habitude elle appelle lundi", "le devis à envoyer mardi", "la facture à payer ce mois-ci",
+          "qui vient le 3 janvier", "on partira en août", "Léa reprend l'école lundi", "les travaux commencent lundi",
+          "Marc a dit qu'il passe vendredi", "tu devrais appeler Odile jeudi", "vendredi à venir, le dîner"]:
+    assert find_period(q, FRIDAY) == (q, None), (q, find_period(q, FRIDAY))
+# Said in the past, or nothing that tells: the filter stays. "hier" and "dernier" are when it was said, whatever was said.
+for q, since in [
+    ("ce que Marc a dit lundi", "2026-12-21"), ("ce qui s'est passé mardi", "2026-12-22"), ("ce qui s'est passe mardi", "2026-12-22"),
+    ("Paul est arrivé lundi", "2026-12-21"), ("le colis arrivé mercredi", "2026-12-23"), ("la commande passée lundi", "2026-12-21"),
+    ("qui était à la réunion mardi", "2026-12-22"), ("ce qu'on a dit à la réunion lundi", "2026-12-21"), ("j'ai parlé à Samira lundi", "2026-12-21"),
+    ("la caméra du garage mardi", "2026-12-22"), ("le vrai prix donné lundi", "2026-12-21"), ("le livre dont on a parlé dimanche", "2026-12-20"),
+    ("ce que je dois faire d'après la réunion d'hier", "2026-12-24"), ("hier Marc a dit qu'il viendra", "2026-12-24"),
+    ("le plombier vient, dit lundi dernier", "2026-12-21"), ("qui doit payer, la semaine dernière", "2026-12-14"),
+    ("ce qu'il faut acheter, il y a 3 jours", "2026-12-22"), ("Marc a appelé le 17 octobre", "2026-10-17"),
+    ("peux-tu me dire ce que Paul a dit lundi", "2026-12-21"), ("fais-moi un résumé de lundi", "2026-12-21"), ("le mot de passe donné lundi", "2026-12-21"),
+    ("où on en était ce matin", "2026-12-25T00:00"), ("on a signé en octobre", "2026-10-01")]:
+    got = find_period(q, FRIDAY)[1]
+    assert got and got["since"] == since, (q, got)
+
 for q, today, since, until, label in [
     ("la semaine dernière", FRIDAY, "2026-12-14", "2026-12-20", "Du 14 au 20 déc."),
     ("la semaine dernière", date(2027, 1, 5), "2026-12-28", "2027-01-03", "Du 28 déc. 2026 au 3 janv. 2027"),
@@ -165,3 +191,194 @@ assert m[0]["passages"] == [{"start": "2026-12-07 09:05:00", "text": "09:05:00",
                             {"start": "2026-12-07 09:10:00", "text": "09:10:00", "score": 0.7}]
 assert group_moments([]) == []
 print("ok moments")
+
+# One computation at a time, questions first. Without the model: encode() is replaced.
+import threading
+import time
+import rag
+from app_api import endpoint, search
+order, running, together = [], [], []
+
+
+def slow(texts):
+    running.append(1)
+    together.append(len(running))
+    time.sleep(0.05)
+    order.append(texts[0])
+    running.pop()
+    if texts[0] == "broken":
+        raise ValueError("broken")
+    return [[1.0]] * len(texts)
+
+
+def start(*texts, question=True):
+    threads = [threading.Thread(target=lambda t=t: rag.embed([t], question=question), daemon=True) for t in texts]
+    for t in threads:
+        t.start()
+    return threads
+
+
+def finish(threads):
+    for t in threads:
+        t.join(5)
+    assert not any(t.is_alive() for t in threads), "stuck"
+
+
+real_encode, rag.encode = rag.encode, slow
+indexing = threading.Thread(target=lambda: [rag.embed([f"passage {i}"], question=False) for i in range(8)], daemon=True)
+indexing.start()
+time.sleep(0.12)  # in the third passage
+finish(start("q1", "q2"))
+finish([indexing])
+assert {order.index("q1"), order.index("q2")} == {3, 4}, order  # right after the passage under way, both
+assert len(order) == 10 and max(together) == 1, (order, together)
+for question in (True, False):  # an error frees the model
+    try:
+        rag.embed(["broken"], question=question)
+        raise AssertionError("the error must reach the caller")
+    except ValueError:
+        pass
+    finish(start("after"))
+# The first load can last (download): a question gives up, then things go on.
+gate = threading.Event()
+rag.encode, rag.WAIT_S = lambda texts: gate.wait(5) and [[1.0]], 0.1
+loading = start("load", question=False)
+time.sleep(0.05)
+try:
+    rag.embed(["too early"])
+    raise AssertionError("a question must not wait for ever")
+except ToolError as e:
+    assert "loading" in str(e)
+import asyncio
+from starlette.requests import Request
+asked = Request({"type": "http", "headers": [(b"x-bigbro-user", b"bob")], "query_string": b"q=chaudiere"})
+assert asyncio.run(endpoint(search)(asked)).status_code == 503  # the phone is told, in time
+gate.set()
+finish(loading)
+finish(start("indexer", question=False))  # the question that gave up no longer holds it back
+rag.encode, rag.WAIT_S = real_encode, 25
+with tempfile.TemporaryDirectory() as t:
+    cpu = Path(t) / "cpuinfo"
+    for flags, expected in [("flags : avx2 avx512_bf16 avx512f", True), ("flags : avx2 avx512f", False), ("Features : asimd bf16", False)]:
+        cpu.write_text(flags)
+        assert rag.has_bf16(cpu) is expected
+    assert rag.has_bf16(Path(t) / "none") is False
+print("ok queue")
+
+# What a day holds. A morning of 16 parts (the 10th never came, the 6th and 7th are quiet, a late upload dates
+# the parts from the 4th on 4 minutes late), a short memo, an afternoon whose last part waits.
+import json
+import app_api
+from app_api import cover
+at = lambda t, day="2026-12-22": datetime.fromisoformat(f"{day}T{t}")
+A, B, C = "2026-12-22_08-02-00", "2026-12-22_12-41-00", "2026-12-22_13-55-00"
+late = lambda i: timedelta(seconds=900 * i + (240 if i >= 3 else 0))
+rows = [(A, i + 1, at("08:02") + late(i), 900, "quiet" if i in (5, 6) else "voice") for i in range(16) if i != 9]
+rows += [(B, 1, at("12:41"), 900, "voice")]
+rows += [(C, i + 1, at("13:55") + timedelta(seconds=900 * i), 900.6, "voice") for i in range(14)]
+rows += [(A, 10, None, None, "missing"), (C, 15, None, None, "waiting")]
+assert cover(rows) == {"2026-12-22": [
+    ["08:02", "09:21", "voice"], ["09:21", "09:51", "quiet"], ["09:51", "10:21", "voice"], ["10:21", "10:36", "missing"],
+    ["10:36", "12:06", "voice"], ["12:06", "12:41", "off"], ["12:41", "12:56", "voice"], ["12:56", "13:55", "off"],
+    ["13:55", "17:25", "voice"], ["17:25", "17:40", "waiting"]]}, cover(rows)
+one = lambda *rows: cover(rows).get("2026-12-22")
+# Midnight: cut, "24:00" as an end, no "off" for the night.
+night = [(A, 1, at("23:50"), 900, "voice"), ("x", 1, at("08:00", "2026-12-23"), 60, "quiet")]
+assert cover(night) == {"2026-12-22": [["23:50", "24:00", "voice"]],
+                        "2026-12-23": [["00:00", "00:05", "voice"], ["00:05", "08:00", "off"], ["08:00", "08:01", "quiet"]]}
+assert app_api.recorded(night) == {"2026-12-22": 600, "2026-12-23": 360}
+# Under 10 minutes between two parts that follow each other, nothing; between two recordings, from 5 minutes.
+assert one((A, 1, at("08:00"), 900, "voice"), (A, 2, at("08:24"), 900, "voice")) == [["08:00", "08:39", "voice"]]
+assert one((A, 1, at("08:00"), 900, "voice"), (A, 2, at("08:25"), 900, "voice"))[1] == ["08:15", "08:25", "off"]
+assert one((A, 1, at("08:00"), 900, "voice"), (B, 1, at("08:19"), 900, "voice")) == [["08:00", "08:34", "voice"]]
+assert one((A, 1, at("08:00"), 900, "voice"), (B, 1, at("08:20"), 900, "voice"))[1] == ["08:15", "08:20", "off"]
+# A part never vanishes: after a pause that dates the previous one an hour late, or when it lasts 20 seconds.
+assert one((A, 1, at("08:02"), 900, "voice"), (A, 2, at("09:20"), 900, "voice"), (A, 3, None, None, "failed"))[-1] == ["09:35", "09:50", "failed"]
+assert one((A, 1, at("08:02:10"), 20, "voice"), (B, 1, at("09:00"), 60, "quiet"))[0] == ["08:02", "08:03", "voice"]
+# Overlap (two phones): in order, never on top of each other. Undated names are left out.
+got = one((A, 1, at("08:00"), 1800, "voice"), (B, 1, at("08:10"), 300, "quiet"), (C, 1, at("08:20"), 900, "quiet"), ("memo", 2, None, None, "waiting"))
+assert got == [["08:00", "08:30", "voice"], ["08:30", "08:35", "quiet"]], got
+assert cover([("9999-12-31_10-00-00", 1, None, None, "waiting")]) == {}  # a phone clock gone mad
+assert cover([]) == {} and cover([("memo", 1, None, None, "waiting"), (A, 1, at("08:00"), None, "quiet")]) == {}
+
+
+# The answers of /days and /day, on files, with a database that only holds what they ask.
+class FakeDb:
+    files, spoken, days = [], set(), []  # (name, start, seconds), names, the rows of rag.days()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def execute(self, sql, params):
+        if "FROM files" in sql:
+            mine = [f for f in self.files if f[0].split("/")[0] == params["who"]]
+            rows = [(*f, f[0] in self.spoken) for f in mine]
+        else:
+            rows = self.days if "GROUP BY" in sql and params[0] == "me" else []
+        return type("Rows", (), {"fetchall": lambda _: rows})()
+
+
+old_db, old_transcripts, old_default = rag.db, rag.TRANSCRIPTS, rag.DEFAULT_OWNER
+with tempfile.TemporaryDirectory() as t:
+    data = Path(t)
+    rag.db, rag.TRANSCRIPTS, rag.DEFAULT_OWNER = FakeDb, data / "transcripts", "me"
+
+    def put(path, text="x"):
+        (data / path).parent.mkdir(parents=True, exist_ok=True)
+        (data / path).write_text(text)
+        return path
+
+    def read_part(who, name, start, seconds, spoke, **doc):
+        put(f"transcripts/{who}/{name}.json", json.dumps({"started_at": start.isoformat(), "audio_seconds": seconds, "segments": []} | doc))
+        FakeDb.files = FakeDb.files + [(f"{who}/{name}.json", start, seconds)]
+        FakeDb.spoken = FakeDb.spoken | ({f"{who}/{name}.json"} if spoke else set())
+
+    def ask(answer, who="me", **path):
+        rag.owner.set(who)
+        return answer(type("Request", (), {"path_params": path})())
+
+    read_part("me", f"{A} 1", at("08:02"), 900, True, unheard=[[10, 12], [600.4, 629.6], [0, 9.9]])
+    read_part("me", f"{A} 2", at("08:17"), 900, True)  # an old transcript: nothing on what was not heard
+    read_part("me", f"{A} 7", at("09:32"), 900, True, unheard="?")
+    put(f"inbox/{A} 3.m4a"), put(f"inbox/{A} 4.m4a", ""), put(f"failed/me/{A} 5.m4a"), put(f"failed/me/{A} 5.m4a.error.txt")
+    FakeDb.days = [("2026-12-22", "08:02", "09:47", 60, 3, ["me"])]
+    # The question and the answer of the app, the settings, a file being written: never taken for recordings.
+    before = rag.scan_uploads("me")
+    for name in ("question.json", "answer.json", "answer.json.tmp", "settings.json", ".davAb12", "\u00b2 \u00b2.m4a", "x 99999999999.m4a"):
+        put(f"inbox/{name}", "{}"), put(f"inbox/me/{name}", "{}")
+    assert rag.scan_uploads("me") == before == [{"recording": A, "last_part_seen": 7, "problems": {
+        "3": "waiting", "4": "empty", "5": "failed", "6": "missing"}}], rag.scan_uploads("me")
+    whole = [["08:02", "08:32", "voice"], ["08:32", "08:47", "waiting"], ["08:47", "09:02", "empty"], ["09:02", "09:17", "failed"],
+             ["09:17", "09:32", "missing"], ["09:32", "09:47", "voice"]]
+    d = ask(app_api.days)
+    assert d["days"][0]["cover"] == whole and d["days"][0]["recorded_seconds"] == 2700 and d["silent_days"] == [], d
+    # What the first versions of the app read has not moved.
+    assert {k: v for k, v in d["days"][0].items() if k not in ("cover", "recorded_seconds")} == rag.days()["days"][0]
+    assert d["upload_problems"] == rag.days()["upload_problems"] and "cover" not in rag.days()["days"][0]
+    one_day = ask(app_api.day, date="2026-12-22")
+    assert one_day["cover"] == whole and one_day["recorded_seconds"] == 2700 and one_day["unheard"] == [["08:12:00", 29]], one_day
+    assert ask(app_api.day, date="2026-12-01") == {"me": "me", "date": "2026-12-01", "turns": [], "cover": [], "recorded_seconds": 0, "unheard": []}
+    # Erased from the phone: no trace, nothing said about it.
+    put("erased/me.txt", f"{A} 6.m4a\n{A} 3.m4a\n")
+    assert [s for *_, s in ask(app_api.days)["days"][0]["cover"]] == ["voice", "off", "empty", "failed", "off", "voice"]
+    assert ask(app_api.days)["upload_problems"] == before
+    (data / "erased/me.txt").unlink()
+    # Days without a word: apart. One recorded, one that only waits, one transcribed but not indexed yet.
+    read_part("me", "2026-12-23_09-00-00 1", at("09:00", "2026-12-23"), 900, False)
+    put("inbox/2026-12-24_09-00-00 1.m4a")
+    put("transcripts/me/2026-12-25_09-00-00 1.json", "{ cut")
+    d = ask(app_api.days)
+    assert [x["day"] for x in d["days"]] == ["2026-12-22"] and d["silent_days"] == [
+        {"day": "2026-12-25", "speech_seconds": 0, "recorded_seconds": 0, "cover": [["09:00", "09:15", "waiting"]]},
+        {"day": "2026-12-24", "speech_seconds": 0, "recorded_seconds": 0, "cover": [["09:00", "09:15", "waiting"]]},
+        {"day": "2026-12-23", "speech_seconds": 0, "recorded_seconds": 900, "cover": [["09:00", "09:15", "quiet"]]}], d["silent_days"]
+    # Someone else sees none of it, not even the top of the inbox.
+    read_part("bob", "2026-12-22_07-00-00", at("07:00"), 600, False)
+    d = ask(app_api.days, "bob")
+    assert d["days"] == [] and d["upload_problems"] == [] and [x["cover"] for x in d["silent_days"]] == [[["07:00", "07:10", "quiet"]]]
+    assert ask(app_api.days, "nobody")["silent_days"] == []
+rag.db, rag.TRANSCRIPTS, rag.DEFAULT_OWNER = old_db, old_transcripts, old_default
+print("ok cover")

@@ -125,10 +125,9 @@ export function speakerName(who, me) {
   if (!who || who === 'unknown') return 'Voix inconnue';
   if (who === me) return 'Toi';
   const n = /^SPEAKER_(\d+)$/.exec(who);
-  return n ? `Voix ${Number(n[1]) + 1}` : who[0].toUpperCase() + who.slice(1);
+  return n ? `Voix ${Number(n[1]) + 1}` : capital(who);
 }
-
-export const taskKey = (project, task) => `${project.id}|${task.what}`;
+export const capital = (t) => t && t[0].toUpperCase() + t.slice(1);
 
 // Days from now to a date: negative when it is past, null when it is not a real date.
 export function daysTo(iso, now = new Date()) {
@@ -143,6 +142,26 @@ export function dueLabel(iso, now = new Date()) {
   const days = daysTo(iso, now);
   if (days < 0) return `En retard de ${-days} jour${days < -1 ? 's' : ''}`;
   return ['Aujourd’hui', 'Demain'][days] ?? dayLabel(iso, now);
+}
+
+const small = (t) => t[0].toLowerCase() + t.slice(1);
+
+// The due date of a row: { text, late, spoken }, `spoken` for a screen reader. Null without one.
+export function dueShort({ due, due_on }, now = new Date()) {
+  const days = daysTo(due_on, now);
+  if (days === null) return due ? { text: `pour ${due}`, late: false, spoken: `pour ${due}` } : null; // the words of the PC
+  const [y, m, d] = due_on.split('-').map(Number);
+  const text = days < 0 ? `${-days} j de retard` : ['aujourd’hui', 'demain'][days] ?? (days < 7 ? small(DAYS[new Date(y, m - 1, d).getDay()]) : shortDate(due_on));
+  return { text, late: days < 0, spoken: small(dueLabel(due_on, now)) };
+}
+
+// When it was said. Always with the verb, never mistaken for a due date: "dit à 09:12" (today), "dit hier, 17:45", "dit le 18 déc.".
+export function saidLabel({ source, since, date }, verb = 'dit', now = new Date()) {
+  const day = source?.date ?? since ?? date, at = source?.time?.slice(0, 5), days = daysTo(day, now);
+  if (days === null) return null;
+  if (days === 0) return `${verb} ${at ? `à ${at}` : 'aujourd’hui'}`;
+  if (days === -1) return `${verb} hier${at ? `, ${at}` : ''}`;
+  return `${verb} le ${shortDate(day)}`;
 }
 
 // The tasks `shown` keeps, by urgency: [{ title, items: [{ t, p, days }] }], empty sections left out. A task
@@ -163,12 +182,16 @@ export function agenda(projects, shown, now = new Date()) {
 
 // --- "Du nouveau": what the board holds that it did not when the person last said "Tout est vu".
 // Compared by text, like the ticks: ids come late in older boards, and start again after an erasure.
-const entry = (p, x, kind, text) => ({ p, x, kind, text, mark: `${p.id}|${kind.split(' ')[0]}|${text}` });
+const entry = (p, x, kind, text, at = '') => ({ p, x, kind, text, mark: `${p.id}|${kind.split(' ')[0]}|${text}${at}` });
 const entries = (p) => [
   ...p.mine.map((x) => entry(p, x, 'À faire', x.what)),
-  ...p.theirs.map((x) => entry(p, x, `Attendu de ${x.from}`, x.what)),
+  ...p.theirs.map((x) => entry(p, x, `Attendu ${/^[aeiouhàâéèêëîïôù]/i.test(x.from) ? 'd’' : 'de '}${x.from}`, x.what)),
   ...p.decisions.map((x) => entry(p, x, x.lean ? 'Pas encore tranché' : 'Décision', x.text)),
+  ...(p.done ?? []).filter((x) => x.by === 'ai').map((x) => entry(p, x, 'Fini d’après ce qui a été dit', x.what, x.at)),
+  ...(p.refused ?? []).filter((x) => x.by === 'ai').map((x) => entry(p, x, 'Enlevé, remplacé par autre chose', x.what, x.at)),
 ];
+// The mark of a finished task once put back: the person knows it, it is not news.
+export const openMark = (p, x) => entry(p, x, x.from ? 'Attendu' : 'À faire', x.what).mark;
 
 export const snapshot = (board) => ({
   entries: board.projects.flatMap(entries).map(({ mark }) => mark),
@@ -186,7 +209,7 @@ export function news(board, seen) {
 }
 
 // Case and accents ignored; every word must be found somewhere in the project.
-const plain = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+export const plain = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 export function matches(project, query) {
   const words = plain(query).split(/\s+/).filter(Boolean);
   const text = words.length ? plain(JSON.stringify(project)) : '';
@@ -214,17 +237,20 @@ export function timeline(projects) {
   return [...days];
 }
 
-// Everyone named in the projects, most frequent first.
+// Everyone named in the projects, most frequent first. "odile" and "Odile" are one person.
 export function peopleOf(projects) {
   const people = new Map();
-  const get = (name) => people.get(name) ?? people.set(name, { name, projects: [], episodes: [], awaited: [] }).get(name);
+  const get = (name) => {
+    const k = name.toLowerCase();
+    return people.get(k) ?? people.set(k, { name: capital(name), projects: [], episodes: [], awaited: [] }).get(k);
+  };
   for (const p of projects) {
     const link = (name) => { const x = get(name); if (!x.projects.includes(p)) x.projects.push(p); return x; };
     p.people.forEach(link);
     p.theirs.forEach((t) => link(t.from).awaited.push({ t, p }));
   }
   for (const [, eps] of timeline(projects)) {
-    for (const x of eps) new Set(x.e.people).forEach((n) => { const q = get(n); q.episodes.push(x); if (!q.projects.includes(x.p)) q.projects.push(x.p); });
+    for (const x of eps) new Set(x.e.people.map(get)).forEach((q) => { q.episodes.push(x); if (!q.projects.includes(x.p)) q.projects.push(x.p); });
   }
   return [...people.values()].sort((a, b) => b.episodes.length - a.episodes.length || a.name.localeCompare(b.name));
 }
