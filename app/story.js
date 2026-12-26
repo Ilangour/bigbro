@@ -84,10 +84,11 @@ export function stripOf(cover) {
 }
 
 // What a screen reader says of the strip and of the sentences under it, in whole sentences.
-export function coverLabel(cover) {
+// faint: as in rowsOf. A calm hour is then not said to be without a word.
+export function coverLabel(cover, faint) {
   const strip = stripOf(cover);
   const quiet = recorded(cover).filter((x) => x.state === 'quiet' && worth(x));
-  return strip && [`Enregistré de ${strip.from} à ${strip.to}`, ...missingOf(cover).map((x) => x.text), ...(quiet.length ? [SAY.quiet(quiet)] : [])]
+  return strip && [`Enregistré de ${strip.from} à ${strip.to}`, ...missingOf(cover).map((x) => x.text), ...(quiet.length ? [faint?.length ? `Rien d’écrit ${between(quiet)}` : SAY.quiet(quiet)] : [])]
     .map((t) => t.replace(/\.?$/, '.')).join(' ');
 }
 
@@ -117,7 +118,7 @@ export function summedUpTo(board, date, turns) {
 // just before its end.
 export function rowsOf(turns, { talks = [], cover, unheard, faint } = {}) {
   if (!turns.length) return [];
-  const long = (s) => (s < 60 ? `${Math.round(s)} s` : spoken(s));
+  const long = (s) => (s < 60 ? `${Math.round(s)} s` : spoken(s)).replaceAll(' ', '\u00a0'); // never cut from its unit
   // Heard by the PC in what it took for silence. It may be a noise: "peut-être", and one line for those close together.
   const low = [];
   for (const [time, s] of faint ?? []) {
@@ -172,6 +173,8 @@ export function withPhone(cover, names, date, problems = []) {
       const [x] = lost.splice(i, 1);
       day.fill('phone', x.a, x.b);
     } else {
+      const held = day.slice(a, b).filter((state) => ['voice', 'quiet', 'waiting'].includes(state)).length;
+      if (!lost.length && held > (b - a) / 2) continue; // the PC has it: it is about to leave the queue
       const free = [];
       for (let m = a; m < b; m++) if (!day[m] || day[m] === 'off') free.push(m);
       for (const m of free.length ? free : [a]) day[m] = 'phone'; // nowhere to draw it: still said, one minute at its hour

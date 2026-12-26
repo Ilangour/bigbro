@@ -17,7 +17,7 @@ working() {
     sleep 1
     n=$((n + 1)); [ $((n % 10)) -eq 0 ] || continue
     # Without the marks of docker build: "#12 45.2 Collecting torch".
-    line=$(tr '\r' '\n' < "$log" | sed -E 's/^#[0-9]+ ([0-9]+\.[0-9]+ )?//; s/^ +//; s/^sha256:[0-9a-f]+ /Downloading: /; s/^[0-9a-f]{12}:? //; s/\[[=> ]+\] +//; /^(DONE|CACHED|\.\.\.|$)/d' | tail -n 1)
+    line=$(tr '\r' '\n' < "$log" | sed -E 's/^#[0-9]+ ([0-9]+\.[0-9]+ )?//; s/^ +//; s/^sha256:[0-9a-f]+ /Downloading: /; s/^[0-9a-f]{12}:? //; s/\[[=> ]+\] +//; /^(DONE|CACHED|Download complete|\.\.\.|$)/d' | tail -n 1)
     say "${line:0:110}"
   done
   wait "$job" || status=$?
@@ -57,7 +57,7 @@ fi
 # free_port <where BigBro already listens> <port> <variable>: only Docker knows whether BigBro has it.
 free_port() {
   [ "${1##*:}" = "$2" ] || ! (exec 3<> "/dev/tcp/127.0.0.1/$2") 2>/dev/null ||
-    miss "port $2 is used by another program. Choose another one: echo $3=$(($2 + 5)) >> $PWD/.env"
+    miss "port $2 is used by another program. Choose another one: echo $3=$(($2 + 5)) >> '$PWD/.env'"
 }
 if [ -n "$docker_works" ]; then
   mem=$(docker info --format '{{.MemTotal}}')

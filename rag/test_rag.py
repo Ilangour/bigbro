@@ -355,7 +355,7 @@ class FakeDb:
         elif "GROUP BY 1, 2" in sql:
             found = {}
             for file, start, who, _ in self.segments:
-                if file.startswith(params["who"] + "/") and params["from"] <= f"{start:%Y-%m-%d}" < params["to"] and re.match(params["unknown"], who or ""):
+                if file.startswith(params["who"] + "/") and params["from"] == f"{start:%Y-%m-%d}" and re.match(params["unknown"], who or ""):
                     found.setdefault((file, who), []).append(start)
             rows = [(*k, min(v), 20.0 * len(v)) for k, v in found.items()]
         elif "speaker, text, file" in sql:

@@ -21,7 +21,14 @@ export function onSent(before, since, part) {
 //   'writing' the PC has not read everything yet;  'ready' a first text exists, on `day`;
 //   'silent' the part was read, nobody spoke;      'seen' there were texts before `since`, or the first one was opened;
 //   'unknown' the PC does not say (older, or it could not read the part): nothing is shown, a text may still come.
-export function firstText(answer, { since, part }) {
+export function firstText(answer, first, now = Date.now()) {
+  const next = read(answer, first);
+  const [y, m, d, h, min] = first.since.match(/\d+/g).map(Number);
+  // A PC that still cannot say after a day: no more questions.
+  return next.state === 'unknown' && now - new Date(y, m - 1, d, h, min) > 864e5 ? { state: 'seen' } : next;
+}
+
+function read(answer, { since, part }) {
   const texts = answer.days.filter((d) => d.speech_seconds > 0);
   const from = `${since.slice(0, 10)} ${since.slice(11, 16).replace('-', ':')}`; // to the minute, like first_speech
   if (texts.some((d) => `${d.day} ${d.first_speech}` < from)) return { state: 'seen' };

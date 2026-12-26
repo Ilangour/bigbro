@@ -2,7 +2,7 @@
 # Makes the QR code that connects a phone to this machine, and opens it on the screen.
 #   ./pair.sh            the owner of this machine
 #   ./pair.sh alice      someone added with add-user.sh
-# The code holds the address and the password: [REDACTED] it only to the phone concerned.
+# The code holds the address and the password. Show it only to the phone concerned.
 set -euo pipefail
 cd "$(dirname "$0")"
 . ./tailscale.sh

@@ -3,7 +3,6 @@ unknown ones are linked by their embeddings, kept in the transcripts. Computed w
 In doubt two voices stay apart: two numbers for one person, rather than one number for two."""
 import json
 import math
-from datetime import date, timedelta
 
 import rag
 
@@ -84,9 +83,9 @@ def labels_of(days):
             if _days.get((who, day), (None,))[0] != state:
                 rows = conn.execute(
                     "SELECT file, speaker, min(start_at), extract(epoch FROM sum(end_at - start_at))::float FROM segments "
-                    "WHERE owner = %(who)s AND start_at >= %(from)s::timestamptz AND start_at < %(to)s::timestamptz AND speaker ~ %(unknown)s "
+                    "WHERE owner = %(who)s AND start_at >= %(from)s::timestamptz AND start_at < (%(from)s::date + 1)::timestamptz AND speaker ~ %(unknown)s "
                     "GROUP BY 1, 2",
-                    {"who": who, "from": day, "to": f"{date.fromisoformat(day) + timedelta(days=1)}", "unknown": UNKNOWN}).fetchall()
+                    {"who": who, "from": day, "unknown": UNKNOWN}).fetchall()
                 known = {name: about(name) for name in {row[0] for row in rows}}
                 voices = []
                 for file, label, first, spoken in rows:

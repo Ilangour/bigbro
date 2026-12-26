@@ -107,6 +107,9 @@ fresh; run "$C/setup.sh"
 is "a setting is added on its own line" "$(grep -c '^RAG_PORT=18091$' "$C/.env")" 1
 grep -q ':18090/' "$T/state/urls" && ! grep -v ':18090/' "$T/state/urls" | grep -q .; is "WEBDAV_PORT of .env: checks" $? 0
 is "WEBDAV_PORT of .env: QR code" "$(grep -c '%3A18090%2F' "$T/state/link")" 1
+printf ' DATA_DIR = "/a b/c" \r\n' >> "$C/.env"
+is "a folder with a space, quotes, a Windows end of line" "$(cd "$C" && . ./tailscale.sh && setting DATA_DIR x)" "/a b/c"
+sed -i.old '$d' "$C/.env"; rm "$C/.env.old"
 cp "$C/secrets/webdav-password.txt" "$T/before"; cp "$C/.env" "$T/settings"
 echo '[]' > "$T/repo/data/inbox/audios.json"; run "$C/setup.sh"
 has "a file written by this computer is no phone" "QR code of"
@@ -134,7 +137,7 @@ s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(5); print(s.getsockname(
 until [ -s "$T/port" ]; do /bin/sleep 0.1; done
 used=$(cat "$T/port")
 fresh; printf 'WEBDAV_PORT=%s\nRAG_PORT=18091\n' "$used" > "$C/.env"; run "$C/setup.sh"
-has "port taken: which one, and what to write" "port $used is used by another program. Choose another one: echo WEBDAV_PORT=$((used + 5)) >> $C/.env"
+has "port taken: which one, and what to write" "port $used is used by another program. Choose another one: echo WEBDAV_PORT=$((used + 5)) >> '$C/.env'"
 is "port taken: nothing started" "$(times '^3/5')" 0
 echo "127.0.0.1:$used" > "$T/state/webdav-port"; run "$C/setup.sh"
 is "port taken by BigBro itself" "$(tail -n 1 "$T/out" | cut -c 1-6)" "READY:"
@@ -166,7 +169,7 @@ is "webdav image without qrencode, no network: exit code" $code 1
 is "and nothing left behind" "$(ls "$C/secrets" | grep -c pairing)" 0
 rm "$T/state/old-image"; touch "$T/state/slow-qr"
 env -i HOME="$T" PATH="$T/bin" "$C/pair.sh" > "$T/out" 2>&1 & pid=$!
-until [ -s "$png.tmp" ]; do /bin/sleep 0.05; done
+for _ in $(seq 100); do [ ! -s "$png.tmp" ] || break; /bin/sleep 0.05; done
 kill "$pid"; wait "$pid"
 is "stopped in the middle: nothing left behind" "$(ls "$C/secrets" | grep -c pairing)" 0
 

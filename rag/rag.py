@@ -232,6 +232,7 @@ def index_file(path, mtime, name):
 
 def indexer():
     import voices  # imports this module
+    stale = True  # the voices of the days are to be worked out again
     unreadable = {}  # name -> mtime already reported unreadable (no repeating the error every 30 s)
     while True:
         try:
@@ -251,13 +252,17 @@ def indexer():
                     log.exception("unreadable transcript, skipped: %s", name)
                     unreadable[name] = mtime
                     continue
+                stale = True
                 log.info("indexed %s: %d segments, %d passages in %.1f s", name, n_seg, n_pas, time.monotonic() - t0)
             gone = sorted(known.keys() - present.keys())
             if gone:
+                stale = True
                 with db() as conn:
                     conn.execute("DELETE FROM files WHERE name = ANY(%s)", (gone,))
                 log.info("removed from the index (file gone): %s", ", ".join(gone))
-            voices.prepare({p.parent.name for p in present.values()})  # a search would read a month of transcripts at once
+            if stale:  # else a search would read a month of transcripts at once
+                voices.prepare({p.parent.name for p in present.values()})
+                stale = False
         except Exception:
             log.exception("indexer: error, retrying in %d s", POLL_S)
         time.sleep(POLL_S)

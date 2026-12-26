@@ -141,8 +141,10 @@ export function daysTo(iso, now = new Date()) {
 export function dueLabel(iso, now = new Date()) {
   const days = daysTo(iso, now);
   if (days < 0) return `En retard de ${-days} jour${days < -1 ? 's' : ''}`;
-  return ['Aujourd’hui', 'Demain'][days] ?? dayLabel(iso, now);
+  return ['Aujourd’hui', 'Demain'][days] ?? dayLabel(iso, now) + farYear(iso, days);
 }
+// "24/12" typed on 26 December is a year away: the year is then written.
+const farYear = (iso, days) => (days > 180 ? ` ${iso.slice(0, 4)}` : '');
 
 const small = (t) => t[0].toLowerCase() + t.slice(1);
 
@@ -151,7 +153,7 @@ export function dueShort({ due, due_on }, now = new Date()) {
   const days = daysTo(due_on, now);
   if (days === null) return due ? { text: `pour ${due}`, late: false, spoken: `pour ${due}` } : null; // the words of the PC
   const [y, m, d] = due_on.split('-').map(Number);
-  const text = days < 0 ? `${-days} j de retard` : ['aujourd’hui', 'demain'][days] ?? (days < 7 ? small(DAYS[new Date(y, m - 1, d).getDay()]) : shortDate(due_on));
+  const text = days < 0 ? `${-days} j de retard` : ['aujourd’hui', 'demain'][days] ?? (days < 7 ? small(DAYS[new Date(y, m - 1, d).getDay()]) : shortDate(due_on) + farYear(due_on, days));
   return { text, late: days < 0, spoken: small(dueLabel(due_on, now)) };
 }
 

@@ -319,7 +319,7 @@ function Correct({ t, p, save, onClose }) {
       <View style={s.chips} accessibilityRole="radiogroup">
         {choices.map(([d, label]) => {
           const on = !other.trim() && d === day;
-          return <Tap key={label} on onPress={() => choose(d)} style={[s.chip, on && s.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: on }}><Text style={[s.chipText, on && s.chipTextOn]}>{label}</Text></Tap>;
+          return <Tap key={String(d)} on onPress={() => choose(d)} style={[s.chip, on && s.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: on }}><Text style={[s.chipText, on && s.chipTextOn]}>{label}</Text></Tap>;
         })}
       </View>
       <View style={s.otherDay}>
@@ -820,7 +820,7 @@ const s = StyleSheet.create({
   moreOn: { backgroundColor: C.raised },
   moreDot: { width: 4.5, height: 4.5, borderRadius: 2.25, backgroundColor: C.soft },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginLeft: 34, paddingBottom: 12 },
-  correct: { gap: 12, marginBottom: 12 },
+  correct: { gap: 12, marginVertical: 12 },
   box: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: C.box, alignItems: 'center', justifyContent: 'center' },
   boxOn: { backgroundColor: C.text, borderColor: C.text },
   tick: { color: C.bg, fontSize: 14, fontWeight: '700', lineHeight: 17 },

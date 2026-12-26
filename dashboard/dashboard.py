@@ -20,7 +20,7 @@ to Claude, is view(board, acts), worked out again each time.
 """
 import argparse, copy, fcntl, json, os, re, shutil, subprocess, sys, tempfile, unicodedata
 from datetime import date, datetime, timedelta
-from itertools import filterfalse
+from itertools import chain, filterfalse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -128,17 +128,18 @@ def about(board, acts):
     for e in entries:
         alike.setdefault(key(e[1]["what"]), []).append(e)
 
-    def find(a, those):
-        same = those.get(key(a["text"]), [])
-        return [e for e in same if a["entry"] and e[1].get("id") == a["entry"]] or [
-            (p, x) for p, x in same if (p == a["project"] or a["project"] not in projects) and not later(as_first(x), a["at"])]
+    def find(a, *those):
+        same = [t.get(key(a["text"]), []) for t in those]
+        by_id = ([e for e in s if a["entry"] and e[1].get("id") == a["entry"]] for s in same)
+        by_words = ([(p, x) for p, x in s if (p == a["project"] or a["project"] not in projects) and not later(as_first(x), a["at"])] for s in same)
+        return next(filter(None, chain(by_id, by_words)), [])
     found = {}
     for a in acts:
         if a["set"] == "edit":
             found[a["id"]] = find(a, alike)
             if "what" in a:
                 given.setdefault(key(a["what"]), []).extend(found[a["id"]])
-    return [(a, [x for _, x in (found[a["id"]] if a["set"] == "edit" else find(a, alike) or find(a, given))])
+    return [(a, [x for _, x in (found[a["id"]] if a["set"] == "edit" else find(a, alike, given))])
             for a in acts if a["set"] in ("state", "edit")]
 
 

@@ -2,7 +2,7 @@
 # setting <name> <default>: read where docker compose reads it, from the environment, then from .env.
 setting() {
   local value=${!1:-}
-  [ -n "$value" ] || [ ! -r .env ] || value=$(sed -n "s/^ *$1 *= *//p" .env | tail -n 1 | sed 's/ #.*//' | tr -d "\"' \r")
+  [ -n "$value" ] || [ ! -r .env ] || value=$(sed -n "s/^ *$1 *= *//p" .env | tail -n 1 | sed "s/ #.*//; s/[[:space:]]*\$//; s/^[\"']//; s/[\"']\$//")
   printf %s "${value:-$2}"
 }
 for TS in tailscale /Applications/Tailscale.app/Contents/MacOS/Tailscale tailscale.exe ''; do

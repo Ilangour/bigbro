@@ -159,13 +159,13 @@ function PeriodDays({ pairing, period, open }) {
 const SILENT = { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' };
 
 // What was recorded, from the first to the last hour, on one line; then a sentence for each kind of missing part.
-function Cover({ cover, silent }) {
+function Cover({ cover, faint, silent }) {
   const { fontScale } = useWindowDimensions();
   const strip = useMemo(() => stripOf(cover), [cover]);
   if (!strip) return null;
   const half = 24 * fontScale;
   return (
-    <View {...(silent ? SILENT : { accessible: true, accessibilityLabel: coverLabel(cover) })} style={s.cover}>
+    <View {...(silent ? SILENT : { accessible: true, accessibilityLabel: coverLabel(cover, faint) })} style={s.cover}>
       <View style={s.strip}>
         {strip.parts.map(({ state, size }, i) => <View key={i} style={[{ flexGrow: size, flexBasis: 0 }, s[state], isAmber(state) && s.seen]} />)}
       </View>
@@ -292,7 +292,7 @@ export function Day({ pairing, date, from, find, board, open, onBack }) {
           {place ? <Pressable onPress={() => setPlace(null)} style={s.action} accessibilityRole="button"><Text style={s.link}>Voir toute la journée</Text></Pressable> : (
             <>
               {!!facts && <Text style={s.meta}>{facts}</Text>}
-              <Cover cover={data?.cover} />
+              <Cover cover={data?.cover} faint={data?.faint} />
               {waiting && <Text style={s.amber}>{waiting}</Text>}
               {summary}
             </>

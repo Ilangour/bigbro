@@ -328,7 +328,8 @@ export default function App() {
   };
 
   // The questions come before the chain: when their screen is closed they never get an answer, and would block it for good.
-  const toggleRecording = () => Promise.resolve(rec.current || mayRecord()).then((ok) => ok && serial(async () => {
+  const toggleRecording = (stopping = !!rec.current) => Promise.resolve(stopping || mayRecord()).then((ok) => ok && serial(async () => {
+    if (stopping && !rec.current) return; // just stopped from the notification: never started again
     if (rec.current) {
       if (!rec.current.since) await finishPart();
       rec.current = null;
@@ -372,6 +373,7 @@ export default function App() {
 
   useEffect(() => {
     refresh();
+    authRefused.current = false; // a refusal may have been temporary: asked again each time the app is opened
     // In the chain of the recorder: nothing is recorded before the parts left by the last time are safe.
     const ready = serial(async () => {
       if (!pairingRef.current) pairingRef.current = JSON.parse(await SecureStore.getItemAsync('pairing')); // else known since the last screen
@@ -442,11 +444,11 @@ export default function App() {
   if (scanning) return <Scanner onPaired={onPaired} onCancel={() => setScanning(false)} />;
   if (guide) return <Guide pairing={pairing} onScan={() => setScanning(true)} onClose={() => setGuide(false)} onStart={() => { setGuide(false); setProfile(false); setTab('record'); setTrail([]); }} />;
 
-  if (ai && pairing) return <Ai pairing={pairing} state={store.data?.ai} onClose={() => { setAi(false); store.load(true); }} onSent={() => store.load(true)} />;
+  if (ai && pairing) return <Ai pairing={pairing} filled={!!(store.data?.ai || store.data?.can)} state={store.data?.ai} onClose={() => { setAi(false); store.load(true); }} onSent={() => store.load(true)} />;
   if (profile) return <Profile pairing={pairing} ai={store.data?.ai} onClose={() => setProfile(false)} onPair={() => setGuide(true)} onAi={() => setAi(true)} />;
 
   const cut = recording?.since;
-  const elapsed = recording && !cut && mmss(now - recording.startMs);
+  const elapsed = recording && !cut && mmss(Math.max(0, now - recording.startMs)); // the clock may be set back
   const erasable = elapsed || partsToErase(mine(), now).names.length > 0;
   const problems = [...new Set(waiting.map((n) => errors[n]).filter(Boolean))]; // the same one for every part when the PC is off
   const go = (t) => { setTab(t); setTrail([]); };
@@ -483,7 +485,7 @@ export default function App() {
 
           <Text style={s.section}>Envois</Text>
           {waiting.length === 0 && <Text style={[s.muted, sent.length > 0 && s.ok]}>{sent.length ? 'Tout est arrivé sur ton PC.' : 'Rien en attente.'}</Text>}
-          <View accessibilityLiveRegion="polite">
+          <View style={first && s.first} accessibilityLiveRegion="polite">
             {!!FIRST[first?.state] && <Text style={s.muted}>{FIRST[first.state]}</Text>}
             {first?.state === 'ready' && <Button quiet opens label="Ton texte est prêt, lire" onPress={() => { setTab('activity'); setTrail([{ day: first.day }]); }} />}
           </View>
@@ -522,7 +524,7 @@ const partLabel = (n) => `${n.slice(11, 16).replace('-', ':')}, partie ${n.slice
 
 const TITLES = { projects: 'Projets', todo: 'À faire', record: 'Enregistrer', activity: 'Journées', people: 'Personnes' };
 const GO_ON = Platform.OS === 'android' ? 'Tu peux fermer l’appli, ça continue.' : 'Tu peux verrouiller l’écran, mais ne ferme pas l’appli.';
-const FIRST = { writing: 'Ton PC écrit le texte', silent: 'Aucune parole entendue dans cet essai.' };
+const FIRST = { writing: 'Ton PC écrit le texte.', silent: 'Aucune parole entendue dans cet essai.' };
 const SENT_SHOWN = 5;
 const PROFILE = require('./assets/icons/profile.png');
 const ICONS = { // idle, active
@@ -604,6 +606,7 @@ const s = StyleSheet.create({
   hint: { ...T.body, color: C.dim, textAlign: 'center', maxWidth: 300 },
   center: { alignSelf: 'center' },
   centered: { textAlign: 'center' },
+  first: { marginBottom: 8 },
   notice: { ...T.small, color: C.amber },
   section: { ...T.head, color: C.text, marginTop: 24, marginBottom: 4 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },

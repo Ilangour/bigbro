@@ -426,11 +426,13 @@ def group_moments(passages, gap_s=MOMENT_GAP_S):
 def of_the_day(passages):
     """The passages with the voices numbered as in the text of their day."""
     labels = voices.labels_of({p["start"][:10] for p in passages})
+    # Not heard that day (a passage that goes past midnight): its raw number could be the one of someone else.
+    number = lambda mine, who: mine.get(who, "unknown" if re.match(voices.UNKNOWN, who) else who)
     out = []
     for p in passages:
         mine = labels[p["start"][:10]].get(p["file"], {})
-        text = re.sub(r"^(SPEAKER_[0-9]+)(?= : )", lambda m: mine.get(m[1], m[1]), p["text"], flags=re.M)
-        out.append(p | {"text": text, "speakers": sorted({mine.get(s, s) for s in p["speakers"]} - {"unknown"})})
+        text = re.sub(r"^(SPEAKER_[0-9]+)(?= : )", lambda m: number(mine, m[1]), p["text"], flags=re.M)
+        out.append(p | {"text": text, "speakers": sorted({number(mine, s) for s in p["speakers"]} - {"unknown"})})
     return out
 
 

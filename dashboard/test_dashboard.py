@@ -404,6 +404,8 @@ assert first_of(view(by_ai, [reworded]), "refused")[0] == W and first_of(view(by
 twin = copy.deepcopy(dated)
 twin["projects"][0]["mine"].append({"what": W, "since": "2026-12-20", "id": "t60"})
 assert [x["id"] for x in view(twin, [reworded, act(5, "2026-12-24T19:00:00", "done", W, "t60")])["projects"][0]["done"] if "id" in x] == ["t60"]
+# and an older phone that ticks the corrected one, by its new words and its id, does not tick the other
+assert [x["id"] for x in view(twin, [reworded, act(5, "2026-12-24T19:00:00", "done", W, "t1")])["projects"][0]["done"] if "id" in x] == ["t1"]
 # Claude is shown the corrected task, and cannot add it again under either name
 assert json.loads(dashboard.digest(view(dated, both)))[0]["todo"][0] == {"what": W, "since": "2026-12-20", "id": "t1", "due_on": "2027-01-12"}
 for w in (O, W):

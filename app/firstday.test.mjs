@@ -6,7 +6,8 @@ const PART = '2026-12-26_10-49-20 1.m4a', DAY = '2026-12-26';
 const listed = (cover, days = []) => ({ days, silent_days: cover ? [{ day: DAY, speech_seconds: 0, cover }] : [] });
 const day = (first_speech, d = DAY) => ({ day: d, first_speech, speech_seconds: 41 });
 const sent = (part = PART, since = part) => onSent(null, since, part);
-const state = (...a) => firstText(...a).state;
+const NOON = new Date(2026, 11, 26, 12).getTime();
+const state = (answer, first, now = NOON) => firstText(answer, first, now).state;
 
 test('the first text: written, ready, or nobody spoke', () => {
   assert.deepEqual(firstText(listed([['10:49', '11:04', 'waiting']]), sent()), { state: 'writing', since: PART, part: PART });
@@ -51,4 +52,12 @@ test('the PC is asked only while something is awaited', () => {
   assert.equal(follows({ ...sent(), state: 'writing' }), true);
   assert.equal(follows(onSent({ ...sent(), state: 'silent' }, 'x', 'the next one')), true);
   for (const s of ['ready', 'seen', 'silent']) assert.equal(follows({ ...sent(), state: s }), false);
+});
+
+test('a PC that never says is not asked for ever', () => {
+  const lost = listed([['10:49', '11:04', 'failed']]), later = NOON + 864e5;
+  assert.equal(state(lost, sent()), 'unknown');
+  assert.equal(state(lost, sent(), later), 'seen');
+  assert.equal(state(listed([['10:49', '11:04', 'waiting']]), sent(), later), 'writing'); // it is only late
+  assert.equal(state(listed(null, [day('10:49')]), sent(), later), 'ready');
 });
