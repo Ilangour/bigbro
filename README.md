@@ -80,6 +80,11 @@ The app is not on the stores: it is built with EAS (`npx eas-cli@latest build`, 
 through TestFlight (Apple Developer account needed) or as an APK on Android. Its logic is tested with
 `node --test` in `app/`.
 
+A change of JavaScript only does not need a build: `npx eas-cli@latest update --channel production` publishes it.
+The app asks Expo for updates when it starts, downloads them in the background and uses them at its next cold
+start, never while it records. Only builds with the same native code (`runtimeVersion`: fingerprint) get them.
+Expo receives this request, not the recordings or the transcripts.
+
 `app/patches/` fixes expo-audio on Android (applied by `npm install`, and the module is built from source):
 without it, Android 14+ silences the microphone when the app starts the next part from the background.
 
