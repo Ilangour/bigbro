@@ -10,6 +10,7 @@ import { applyActs, editAct, fromTicks, nameAct, newActs, stateAct, toSend, unhe
 import {
   accountId, agenda, awaitedFrom, basicAuth, dayLabel, daysTo, dueChoices, dueLabel, dueShort, matches, news, openMark, outcome, peopleOf, saidLabel, shortDate, snapshot, speakerName, timeline, typedDay, uploadUrl,
 } from './logic';
+import { tagOf, unchanged } from './kept';
 import { Day, DayHead, Results, SearchBox, useApi } from './Days';
 import { C, HEALTH, SELECTION, T } from './theme';
 
@@ -61,32 +62,41 @@ export function useDashboard(pairing) {
   // What is shown carries the account it belongs to: after a change of account, nothing of the previous one
   // is shown, not even an answer that arrives late.
   const id = pairing && accountId(pairing);
+  // `etag`: of the board shown, once it is also saved on the phone.
   const [state, setState] = useState({ id: null, data: null, acts: [], seen: null, error: null });
+  const latest = useRef(state);
+  latest.current = state;
   const { data, acts, seen, error } = state.id === id ? state : { data: null, acts: [], seen: null, error: null };
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async (quiet) => {
     if (!pairing) return;
-    const set = (x) => setState((s) => (s.id === id ? { ...s, ...x } : s));
+    const setError = (error) => setState((s) => (s.id === id && s.error !== error ? { ...s, error } : s));
     if (quiet !== true) setLoading(true); // no spinner when it refreshes by itself
     sendActs(pairing);
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 15000);
     try {
+      const known = tagOf(latest.current, id);
       const r = await fetch(`${pairing.url}dashboard.json`, {
-        headers: { Authorization: basicAuth(pairing.user, pairing.password), 'Cache-Control': 'no-cache' },
+        headers: { Authorization: basicAuth(pairing.user, pairing.password), 'Cache-Control': 'no-cache', ...(known && { 'If-None-Match': known }) },
         signal: abort.signal,
       });
+      const etag = r.headers.get('etag');
+      if (unchanged(r.status, etag, known)) { setError(null); return; }
       if (r.status === 401) throw new Error('Identifiant refusé : rescanne le QR du PC.');
       if (!r.ok && r.status !== 404) throw new Error(`Le PC a répondu ${r.status}.`);
       const text = r.ok ? await r.text() : '{"updated":"","projects":[],"none":true}'; // 404: nothing on the PC fills it, as far as we know
       const d = JSON.parse(text);
-      boardFile(pairing).writeSync(text);
-      setState((s) => (s.id === id ? { ...s, data: d, acts: unheard(d, s.acts), error: null } : s));
-      const waiting = new Set(unheard(d, readActs(pairing)).map((a) => a.id)); // after the board: a cut in between loses nothing
-      for (const f of actsDir(pairing).list()) if (d.heard?.length && !waiting.has(f.name.slice(4, -5))) f.delete();
+      let saved = r.ok;
+      try {
+        boardFile(pairing).writeSync(text);
+        const waiting = new Set(unheard(d, readActs(pairing)).map((a) => a.id)); // after the board: a cut in between loses nothing
+        for (const f of actsDir(pairing).list()) if (d.heard?.length && !waiting.has(f.name.slice(4, -5))) f.delete();
+      } catch { saved = false; } // phone full: shown all the same, the decisions stay on the phone, and the next load reads everything
+      setState((s) => (s.id === id ? { ...s, data: d, acts: unheard(d, s.acts), error: null, etag: saved ? etag : null } : s));
     } catch (e) {
-      set({ error: /^(Le PC|Identifiant)/.test(e.message) ? e.message : 'PC injoignable. Vérifie que Tailscale est actif.' });
+      setError(/^(Le PC|Identifiant)/.test(e.message) ? e.message : 'PC injoignable. Vérifie que Tailscale est actif.');
     } finally {
       clearTimeout(timer);
       setLoading(false);
@@ -115,26 +125,32 @@ export function useDashboard(pairing) {
     }
   };
   // The ticks kept on the phone only, sent once.
-  useEffect(() => { if (data?.projects.length && !lastFile(pairing).exists && act(fromTicks(readJson(ticksFile(pairing), {}), data))?.length === 0) lastFile(pairing).writeSync('null'); }, [data]);
+  useEffect(() => { if (data?.projects.length && !lastFile(pairing).exists && act(fromTicks(readJson(ticksFile(pairing), {}), data))?.length === 0) try { lastFile(pairing).writeSync('null'); } catch { /* phone full: at the next launch */ } }, [data]);
 
   // "Tout est vu". The first board ever received counts as seen: otherwise all of it would be new.
   const setSeen = (now) => {
     setState((s) => (s.id === id ? { ...s, seen: now } : s));
-    seenFile(pairing).writeSync(JSON.stringify(now));
+    try { seenFile(pairing).writeSync(JSON.stringify(now)); } catch { /* phone full: until the app is closed */ }
   };
   const markSeen = () => setSeen(snapshot(applyActs(data, acts)));
   // "Remettre": back among the open tasks, where it is not news.
   const putBack = (p, t) => { if (act([stateAct(p, t, 'open')]) && seen) setSeen({ ...seen, entries: [...seen.entries, openMark(p, t)] }); };
   useEffect(() => { if (data && !seen) markSeen(); }, [data, seen]);
-  return { data, acts, act, putBack, seen, markSeen, error, loading, load };
+  // The same object as long as nothing changed: App.js does not draw the board again. `load` changes with `pairing`.
+  return useMemo(() => ({ id, data, acts, act, putBack, seen, markSeen, error, loading, load }), [state, loading, load]);
 }
 
 const rowKey = (p, t) => `${p.id}|${t.id ?? ''}|${t.was ?? t.what}`;
+// Corrections being typed, by account and rowKey: a new board can move the row, which is then mounted again. Only what the
+// person touched: { what, day, other }, then the last field that had the keyboard, `field`, and its `name`.
+const drafts = new Map();
+const draftKey = (id, p, t) => `${id}|${rowKey(p, t)}`;
+
 const phone = { still: false, reader: false }; // reduced motion, screen reader
 
 // A decision is saved at once, but its row stays, struck through, as long as it can be undone from the bar.
 // `fresh`: what was decided since the bar is up; those rows leave together.
-function useTicks({ act, putBack, data }) {
+function useTicks({ id, act, putBack, data }) {
   const [fresh, setFresh] = useState([]);
   const now = useRef([]); // two ticks can come before the next render
   const timer = useRef(null);
@@ -183,7 +199,7 @@ function useTicks({ act, putBack, data }) {
     AccessibilityInfo.announceForAccessibility('Corrigé.');
     return true;
   });
-  return { fresh, fade, decide, undo, putBack, correct, of: (p, t) => fresh.find((x) => x.key === rowKey(p, t))?.to };
+  return { id, fresh, fade, decide, undo, putBack, correct, of: (p, t) => fresh.find((x) => x.key === rowKey(p, t))?.to };
 }
 
 const undoLabel = (fresh) => {
@@ -235,10 +251,10 @@ function Box({ checked }) {
 // A task, an awaited item, a decision. First line: its text, and alone at the right when it is due. Second line: where
 // it comes from (project, `kind`), and at the right when it was said, a link to these words: two dates that never look alike.
 // The row and the link are two separate targets, side by side for a screen reader. `more`: opens the other choices;
-// `edit(close)`: what takes the place of the row to correct it.
-function Item({ text, p, kind, due, said, source, open, onPress, role = 'button', lead, checked, struck, lines, wrap, more, edit, right, spoken, style }) {
+// `edit(close)`: what takes the place of the row to correct it, `draft`: its key in `drafts`.
+function Item({ text, p, kind, due, said, source, open, onPress, role = 'button', lead, checked, struck, lines, wrap, more, edit, draft, right, spoken, style }) {
   const [choosing, setChoosing] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(drafts.has(draft));
   const { fontScale } = useWindowDimensions();
   const large = fontScale > 1.15; // then everything is stacked
   const whole = large || wrap; // the second line is never cut
@@ -254,7 +270,7 @@ function Item({ text, p, kind, due, said, source, open, onPress, role = 'button'
     </View>
   );
   const linked = source?.date && source?.time;
-  if (editing && edit && !struck) return edit(() => setEditing(false));
+  if (editing && edit && !struck) return edit(() => { drafts.delete(draft); setEditing(false); });
   const words = <><Image source={require('./assets/icons/quote-on.png')} style={[{ width: icon, height: icon }, middle(icon)]} tintColor={C.dim} fadeDuration={0} {...SILENT} /><Text style={s.meta}>{said}</Text></>;
   return (
     <Animated.View style={style}>
@@ -290,7 +306,7 @@ function Item({ text, p, kind, due, said, source, open, onPress, role = 'button'
           {[['done', 'C’est fait'], ['refused', 'Pas pour moi']].map(([to, label]) => (
             <Tap key={to} on onPress={() => { setChoosing(false); more(to); }} style={s.chip}><Text style={s.chipText}>{label}</Text></Tap>
           ))}
-          {edit && <Tap on onPress={() => { setChoosing(false); setEditing(true); }} style={s.chip}><Text style={s.chipText}>Corriger</Text></Tap>}
+          {edit && <Tap on onPress={() => { setChoosing(false); drafts.set(draft, {}); setEditing(true); }} style={s.chip}><Text style={s.chipText}>Corriger</Text></Tap>}
         </View>
       )}
     </Animated.View>
@@ -299,21 +315,24 @@ function Item({ text, p, kind, due, said, source, open, onPress, role = 'button'
 
 // The words and the due date of a task, in the place of its row. The fields keep the value they opened with: a value
 // sent back at each letter loses some.
-function Correct({ t, p, save, onClose }) {
+function Correct({ t, p, draft, save, onClose }) {
   const soon = dueChoices(), dated = daysTo(t.due_on) !== null, far = dated && !soon.some(([d]) => d === t.due_on);
-  const start = useRef({ what: t.what, other: far ? t.due_on.split('-').slice(1).reverse().join('/') : '' }).current;
-  const [typed, setTyped] = useState(start.what);
-  const [day, setDay] = useState(dated && !far ? t.due_on : t.due && !dated ? undefined : null); // undefined: the words of the PC, "mardi"
-  const [other, setOther] = useState(start.other);
+  const [touched, setTouched] = useState(() => drafts.get(draft) ?? {});
+  const touch = (x) => { if (drafts.has(draft)) { drafts.set(draft, { ...drafts.get(draft), ...x }); setTouched(drafts.get(draft)); } }; // else just closed
+  const farDay = far ? t.due_on.split('-').slice(1).reverse().join('/') : '';
+  const { what: typed = t.what, other = farDay } = touched;
+  const day = 'day' in touched ? touched.day : dated && !far ? t.due_on : t.due && !dated ? undefined : null; // undefined: the words of the PC, "mardi"
+  const start = useRef({ what: typed, other, goesOn: touched.field && touched.field === TextInput.State.currentlyFocusedInput() && touched.name }).current; // the row moved while typing
   const field = useRef(null);
-  const due = !other.trim() ? day : other === start.other ? t.due_on : typedDay(other); // the date of the field first
+  const typing = (name) => ({ defaultValue: start[name], onChangeText: (x) => touch({ [name]: x }), autoFocus: start.goesOn === name, onFocus: () => touch({ name, field: TextInput.State.currentlyFocusedInput() }) });
+  const due = !other.trim() ? day : other === farDay ? t.due_on : typedDay(other); // the date of the field first
   const wrong = !!other.trim() && !due;
   const change = wrong || !typed.trim() ? null : editAct(p, t, typed, due);
-  const choose = (d) => { setDay(d); setOther(''); field.current?.clear(); };
+  const choose = (d) => { touch({ day: d, other: '' }); field.current?.clear(); };
   const choices = [...(t.due && !dated ? [[undefined, t.due]] : []), [null, 'Sans date'], ...soon];
   return (
     <View style={s.correct}>
-      <TextInput defaultValue={start.what} onChangeText={setTyped} style={s.search} multiline submitBehavior="blurAndSubmit" returnKeyType="done" maxLength={300}
+      <TextInput {...typing('what')} style={s.search} multiline submitBehavior="blurAndSubmit" returnKeyType="done" maxLength={300}
         cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Ce qu’il y a à faire" />
       <Text style={s.meta}>Pour quand ?</Text>
       <View style={s.chips} accessibilityRole="radiogroup">
@@ -324,7 +343,7 @@ function Correct({ t, p, save, onClose }) {
       </View>
       <View style={s.otherDay}>
         <Text style={s.meta}>Autre date</Text>
-        <TextInput ref={field} defaultValue={start.other} onChangeText={setOther} placeholder="ex. 12/01" placeholderTextColor={C.dim} selectTextOnFocus style={[s.search, s.dayField]} keyboardType="numbers-and-punctuation" maxLength={10}
+        <TextInput ref={field} {...typing('other')} placeholder="ex. 12/01" placeholderTextColor={C.dim} selectTextOnFocus={start.goesOn !== 'other'} style={[s.search, s.dayField]} keyboardType="numbers-and-punctuation" maxLength={10}
           autoCorrect={false} returnKeyType="done" cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Autre date, le jour puis le mois" />
         <Text style={[s.meta, s.shrink, wrong && s.wrong]} accessibilityLiveRegion="polite">{due && other.trim() ? dueLabel(due) : wrong && other.trim().length > 4 ? 'Cette date n’existe pas.' : ''}</Text>
       </View>
@@ -340,13 +359,13 @@ function Correct({ t, p, save, onClose }) {
 // A task to do, or awaited from someone (`face`: shown in place of the box). `within`: on the page of its project,
 // which is not named again. `today`: the section already says it is due today.
 function Task({ t, p, ticks, open, within, today, face }) {
-  const to = ticks.of(p, t), due = dueShort(t), awaited = !!t.from;
+  const to = ticks.of(p, t), due = dueShort(t), awaited = !!t.from, draft = draftKey(ticks.id, p, t);
   return (
     <Item text={t.what} p={within ? undefined : p} due={today && !due?.late ? null : due} said={saidLabel(t)} source={t.source} open={open}
       lead={awaited ? face && <View style={s.face}><Avatar name={t.from} size={24} /></View> : <Box checked={to === 'done'} />}
       kind={awaited && face ? awaitedFrom(t) : undefined} spoken={today && !due?.late ? 'aujourd’hui' : undefined}
       role={awaited ? undefined : 'checkbox'} checked={to === 'done'} struck={!!to} onPress={awaited ? undefined : () => ticks.decide(p, t, 'done')}
-      more={(choice) => ticks.decide(p, t, choice)} edit={ticks.correct ? (close) => <Correct t={t} p={p} save={ticks.correct} onClose={close} /> : undefined} style={to && { opacity: ticks.fade }} />
+      more={(choice) => ticks.decide(p, t, choice)} draft={draft} edit={ticks.correct ? (close) => <Correct t={t} p={p} draft={draft} save={ticks.correct} onClose={close} /> : undefined} style={to && { opacity: ticks.fade }} />
   );
 }
 
@@ -485,8 +504,19 @@ function Projects({ data, ticks, query, open }) {
   });
 }
 
+// A long list opens on its latest items, the others on request. How many are shown is kept like the scroll position
+// (`places`), and with it, or the page would come back too short.
+const rooms = new Map();
+const FIRST_ITEMS = 14, MORE_ITEMS = 30;
+function useRoom(place, all) {
+  const [room, setRoom] = useState(rooms.get(place) ?? FIRST_ITEMS);
+  const more = () => { rooms.set(place, room + MORE_ITEMS); setRoom(room + MORE_ITEMS); };
+  return [all.slice(0, room), (label) => all.length > room && <TextButton label={label} onPress={more} style={s.before} />];
+}
+
 function Project({ p, ticks, reading }) {
-  const { open } = reading;
+  const { open, place } = reading;
+  const [latest, before] = useRoom(`${place}|${p.id}`, timeline([p]));
   const left = agenda([p], () => true).flatMap((x) => x.items);
   const stuck = p.health === 'off' && p.blocker; // said once, by the block
   return (
@@ -515,10 +545,11 @@ function Project({ p, ticks, reading }) {
       ))}</View>
 
       <Heading count={p.episodes.length}>Discussions</Heading>
-      {timeline([p]).map(([day, eps]) => (
+      {latest.map(([day, eps]) => (
         <View key={day}><Text style={s.day}>{dayLabel(day)}</Text>
           {eps.map(({ e }) => <Episode key={e.start + e.title} e={e} color={p.color} reading={reading} />)}</View>
       ))}
+      {before('Voir les discussions d’avant')}
     </>
   );
 }
@@ -543,17 +574,18 @@ function Todo({ data, ticks, open }) {
 const FULL_DAYS = 3; // the latest days show their discussions, the others only how many there are
 
 function Talks({ talks, folded, reading }) {
-  const [shown, setShown] = useState(!folded);
-  if (!shown) return <TextButton label={`${talks.length} discussion${talks.length > 1 ? 's' : ''}`} onPress={() => setShown(true)} accessibilityState={{ expanded: false }} />;
+  const [shown, setShown] = useState(false);
+  if (folded && !shown) return <TextButton label={`${talks.length} discussion${talks.length > 1 ? 's' : ''}`} onPress={() => setShown(true)} accessibilityState={{ expanded: false }} />;
   return talks.map(({ e, p }) => <Episode key={p.id + e.start + e.title} e={e} color={p.color} projectName={p.name} reading={reading} />);
 }
 
 // Every day with speech, or with a discussion in the dashboard, latest first.
 function Days({ data, api, pairing, query, setQuery, reading }) {
-  const { open } = reading;
+  const { open, place } = reading;
   const talks = new Map(data ? timeline(data.projects) : []);
   const spoken = new Map([...(api.data?.days ?? []), ...(api.data?.silent_days ?? [])].map((d) => [d.day, d]));
   const days = [...new Set([...talks.keys(), ...spoken.keys()])].sort().reverse();
+  const [latest, before] = useRoom(place, days);
   return (
     <>
       <SearchBox query={query} setQuery={setQuery} label="Chercher dans tout ce qui a été dit" />
@@ -561,12 +593,13 @@ function Days({ data, api, pairing, query, setQuery, reading }) {
         <>
           {api.error && <Text style={s.stale}>{api.error}</Text>}
           {!days.length && !api.error && <Text style={s.empty}>{api.loading ? 'Chargement…' : 'Rien encore. Enregistre une minute : le texte arrive ici quelques minutes après.'}</Text>}
-          {days.map((day, i) => (
+          {latest.map((day, i) => (
             <View key={day}>
               <DayHead day={day} info={spoken.get(day)} open={open} />
               {talks.has(day) && <Talks talks={talks.get(day)} folded={i >= FULL_DAYS} reading={reading} />}
             </View>
           ))}
+          {before('Voir les jours d’avant')}
         </>
       )}
     </>
@@ -618,8 +651,9 @@ function CorrectName({ name, others, rename }) {
 }
 
 function Person({ data, name, ticks, act, rename, reading }) {
-  const { open } = reading;
+  const { open, place } = reading;
   const all = peopleOf(data.projects), x = all.find((q) => sameName(q.name, name));
+  const [latest, before] = useRoom(`${place}|${name}`, x?.episodes ?? []);
   if (!x) return <Text style={s.empty}>Personne introuvable.</Text>;
   const heard = Object.keys(data.names).filter((n) => sameName(data.names[n], x.name));
   return (
@@ -640,7 +674,8 @@ function Person({ data, name, ticks, act, rename, reading }) {
       {!x.awaited.length && <Text style={s.meta}>Rien pour le moment.</Text>}
       {x.awaited.map(({ t, p }) => <Task key={rowKey(p, t)} t={t} p={p} ticks={ticks} open={open} />)}
       {x.episodes.length > 0 && <Heading count={x.episodes.length}>Échanges</Heading>}
-      {x.episodes.map(({ e, p }) => <View key={e.date + e.start + e.title}><Text style={s.day}>{dayLabel(e.date)}</Text><Episode e={e} color={p.color} projectName={p.name} reading={reading} /></View>)}
+      {latest.map(({ e, p }) => <View key={e.date + e.start + e.title}><Text style={s.day}>{dayLabel(e.date)}</Text><Episode e={e} color={p.color} projectName={p.name} reading={reading} /></View>)}
+      {before('Voir les échanges d’avant')}
     </>
   );
 }
@@ -651,7 +686,7 @@ const places = new Map(); // where each tab was scrolled to, kept when the recor
 // `trail`: pages opened from the tab (a project, a person, a day), last one on screen. A day covers the page it
 // was opened from, which stays as it was. The title of a tab is drawn above, by App.js.
 export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair, onAi }) {
-  const { act, acts, seen, markSeen, error, loading, load } = store;
+  const { id, act, acts, seen, markSeen, error, loading, load } = store;
   const paired = !!pairing;
   const [query, setQuery] = useState('');
   const [words, setWords] = useState('');
@@ -663,6 +698,11 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
     const held = new Set(ticks.fresh.map((x) => x.id));
     return store.data && applyActs(store.data, acts.filter((a) => !held.has(a.id)));
   }, [store.data, acts, ticks.fresh]);
+  useEffect(() => { // done, refused or gone from the board: nothing left to correct
+    if (!data || data.none) return;
+    const left = new Set(data.projects.flatMap((p) => [...p.mine, ...p.theirs].map((t) => draftKey(id, p, t))));
+    for (const key of drafts.keys()) if (key.startsWith(`${id}|`) && !left.has(key)) drafts.delete(key);
+  }, [data]);
   const scroll = useRef(null);
   const day = trail.at(-1)?.day ? trail.at(-1) : null;
   const under = day ? trail.slice(0, -1) : trail;
@@ -670,11 +710,11 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
   const project = useMemo(() => data?.projects.find((p) => p.id === page?.project), [data, page]);
   // A day covers the search field without removing it: the keyboard would stay over the text.
   const open = (next) => { Keyboard.dismiss(); setTrail([...trail, next]); };
-  const reading = { me: api.data?.me, known: new Set((api.data?.days ?? []).map((d) => d.day)), open };
+  const place = `${id}|${tab}|${under.length}`;
+  const reading = { me: api.data?.me, known: new Set((api.data?.days ?? []).map((d) => d.day)), open, place };
 
   // A new page starts at the top; going back, or to another tab, returns to where it was. Tapping the active
   // tab gives a new empty trail: to the top.
-  const place = `${pairing ? accountId(pairing) : ''}|${tab}|${under.length}`;
   const at = useRef(null); // { place, tab } on screen
   const returning = useRef(false);
   const wanted = useRef(null); // the page can still be too short when it is asked to scroll: again once it has grown
@@ -689,7 +729,8 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
     wanted.current = y || null;
     scroll.current?.scrollTo({ y, animated: false });
   }, [tab, trail]);
-  const onGrown = () => { if (wanted.current) scroll.current?.scrollTo({ y: wanted.current, animated: false }); };
+  const toWanted = () => { if (wanted.current) scroll.current?.scrollTo({ y: wanted.current, animated: false }); };
+  const onGrown = () => { toWanted(); requestAnimationFrame(toWanted); }; // Android can tell the new height before it accepts to scroll there
   const onScroll = ({ nativeEvent: { contentOffset: { y } } }) => {
     places.set(at.current.place, y);
     if (Math.abs(y - wanted.current) < 1) wanted.current = null;
@@ -794,6 +835,7 @@ const s = StyleSheet.create({
   back: { paddingRight: 16, marginBottom: 4 },
   link: { ...T.body, color: C.text, fontWeight: '600' },
   textButton: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' },
+  before: { marginTop: 16 },
   search: { minHeight: 44, borderRadius: 10, backgroundColor: C.raised, color: C.text, fontSize: T.body.fontSize, paddingHorizontal: 16, paddingVertical: 8 },
   project: { paddingVertical: 12, gap: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: C.line2 },
   target: { position: 'absolute', top: 0, bottom: 0, left: -8, right: -8 },

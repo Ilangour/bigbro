@@ -1,11 +1,12 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # BigBro health check: prints each problem and exits 1 if there is one. Run it every 15 min (cron).
 # Phone alerts with ntfy: put a private topic URL in secrets/ntfy-url, e.g.
 #   echo "https://ntfy.sh/bigbro-$(openssl rand -hex 12)" > secrets/ntfy-url
 # and subscribe to it in the ntfy app. The alert says only what is wrong, never what was recorded,
 # and is sent only when a new kind of problem appears (kinds already told: data/.last-alert).
 cd "$(dirname "$0")" || exit 2
-DATA=${DATA_DIR:-../../data}
+. ./tailscale.sh  # setting()
+DATA=$(setting DATA_DIR ../../data)
 problems="" kinds=""
 # add <kind> <message>: the message may hold numbers that change, the kind tells whether it is new.
 add() { kinds="$kinds$1 "; problems="$problems$2

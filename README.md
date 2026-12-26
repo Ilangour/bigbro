@@ -39,10 +39,15 @@ rag          BGE-M3 embeddings + hybrid search (vectors + full text, scores adde
   Its Days tab gives the full text of each day and a search, asked to the rag service through the same
   address and login (`/api/`, see `rag/app_api.py`): each user only reads their own transcripts.
   Each account paired on a phone has its own queue and copies there (`app/account.js`): nothing recorded with
-  one can be sent to another. In Profile, each person chooses to keep the audio or to have it deleted 24 h after
-  it is transcribed, except what they tick; "erase the last 15 minutes" removes audio and text, on the phone and
+  one can be sent to another. In Profile, each person chooses to keep the audio or to have the next ones deleted 24 h
+  after they are transcribed, except what they tick; those already there leave only if asked, with a second question.
+  Whatever makes an audio leave, 24 h pass between the moment the PC first sees it (`data/leaving/<user>.json`) and the
+  deletion (also while the PC is off), and changing one's mind calls it off. An audio without a text of its own (nothing written, transcript missing
+  or made from another file) is never deleted. "Erase the last 15 minutes" removes audio and text, on the phone and
   on the PC. `transcriber.py` applies both (nothing is ever deleted without such a choice), and `backup.sh` takes
   the same recordings out of the backups at its next run.
+  Erasing takes effect at once: as soon as the request reaches the PC, the words are no longer sent to the AI, and they
+  leave the days, the search and, at its next update, the dashboard, even while another part is being transcribed.
   It also tells which hours were recorded, quiet, missing or not read yet. A search never waits for the indexing.
   On Android the recording goes on when the app is closed (Back, swiped away): stop it from the app or from its
   notification. On iPhone, lock the screen but do not close the app.
@@ -100,7 +105,8 @@ without it, Android 14+ silences the microphone when the app starts the next par
 
 Each user has their own login, upload folder, transcripts, known voices and search token: no one can
 upload to, read or search another user's recordings (Apache only lets a login write to the folder of
-the same name, and the search only returns the passages of the token's owner).
+the same name, and the search only returns the passages of the token's owner). The WebDAV methods MOVE and COPY are
+refused, even in one's own folder: a recording app that renames its uploads that way will not work.
 
 ```bash
 infra/compose/add-user.sh alice   # login in secrets/users/alice.txt, search token in secrets/mcp-tokens/alice
@@ -180,7 +186,8 @@ The `install` workflow runs the full setup on an ARM machine; a complete install
 
 `infra/compose/backup.sh` backs up `data/` and the secrets with [restic](https://restic.net) (official
 image, nothing to install): encrypted on the machine, incremental, checked after each run. The search
-database is not saved: the RAG rebuilds it from the transcripts. The destination must be off the machine
+database is not saved: the RAG rebuilds it from the transcripts. After someone erases a recording, their earlier
+dashboards, which may hold its words, leave the backup too: only tonight's is kept. The destination must be off the machine
 (external disk, another machine, object storage):
 
 ```bash
@@ -189,6 +196,9 @@ RESTIC_REPOSITORY=/media/disk/bigbro ./backup.sh init   # once: keep secrets/res
 RESTIC_REPOSITORY=/media/disk/bigbro ./backup.sh        # every night
 RESTIC_REPOSITORY=/media/disk/bigbro ./backup.sh restore-test
 ```
+
+`restore-test` restores the transcripts and voices of the last backup in a temporary folder and compares each file with
+the one here. What was erased or written again since is counted, not an error.
 
 `infra/compose/check.sh` reports a stopped service, a stuck transcriber, failed recordings, a
 dashboard more than 2 h late, a backup older than 26 h or a full disk, and sends each new kind of problem to your phone with [ntfy](https://ntfy.sh) if
@@ -211,10 +221,14 @@ Run by GitHub Actions on every push (`.github/workflows/tests.yml`). Locally:
 docker run --rm -v "$PWD/transcriber":/t -w /t --entrypoint python compose-transcriber test_assign.py
 docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.py
 (cd dashboard && python3 test_dashboard.py && python3 test_answer.py)
+webdav/test_accounts.sh          # one login never acts in the folder of another: the real Apache, invented accounts
+infra/compose/test_backup.sh     # the real restic, on invented data, in about a minute
 infra/compose/test_check.sh
 infra/compose/test_setup.sh
 (cd app && node --test)
 ```
+
+`rag/test_scale.py` is run by hand, on a throwaway database: the days must still open with thousands of parts.
 
 The same tests run before every commit once the hook is enabled: `git config core.hooksPath .githooks`.
 

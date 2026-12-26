@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as logic from './logic.js';
+import * as kept from './kept.js';
 import * as recording from './recording.js';
 import { clockMoved, cutAt, decide, leftovers, nearlyFull, resumedText } from './recording.js';
 
@@ -51,19 +52,21 @@ test('recovery takes parts only: not empty, foreign, queued or running files', (
 // The real recorder functions of App.js, cut out of the file, with fake native modules.
 const src = readFileSync(new URL('./App.js', import.meta.url), 'utf8');
 const options = src.slice(src.indexOf('const OPTIONS'), src.indexOf('const RETRY_MS'));
+const erasing = src.slice(src.indexOf('// The parts that can still be erased'), src.indexOf('const mmss'));
 const body = src.slice(src.indexOf('  // When the current part began, and now.'), src.indexOf('  useEffect(() => {\n    refresh();'));
 
 function phone(t, OS = 'ios') {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 25, 10, 0).getTime() });
   const disk = new Map(); // path -> size
-  const S = { disk, mic: false, inCall: false, prepares: 0, notices: [], blocked: null, asked: 0 };
+  const S = { disk, mic: false, inCall: false, prepares: 0, notices: [], blocked: null, asked: 0, texts: {}, forgotten: [] };
   class File {
     constructor(...p) { this.path = p.join('/'); }
     get exists() { return disk.has(this.path); }
     get size() { return disk.get(this.path) ?? null; }
     async move(to) { assert.ok(!to.exists, 'a queued part is overwritten'); disk.set(to.path, this.size); disk.delete(this.path); }
     delete() { disk.delete(this.path); }
-    writeSync() { disk.set(this.path, 1); }
+    writeSync(text) { if (S.full) throw new Error('no space'); disk.set(this.path, text.length); S.texts[this.path] = text; }
+    textSync() { return S.texts[this.path]; }
   }
   const recorder = {
     uri: '',
@@ -88,10 +91,11 @@ function phone(t, OS = 'ios') {
   const steady = () => Date.now() - S.jump - 5e11;
   const ref = (v) => ({ current: v });
   const ctx = {
-    ...logic, ...recording, theRecorder: () => recorder, File, Platform: { OS, Version: 36 }, performance: { now: steady },
+    ...logic, ...recording, ...kept, theRecorder: () => recorder, File, Platform: { OS, Version: 36 }, performance: { now: steady },
     readClock: () => ({ wall: Date.now(), steady: steady(), offset: S.offset ?? -60 }),
     AudioQuality: {}, IOSOutputFormat: {}, Alert: { alert: (title, text, buttons) => buttons.at(-1).onPress() },
-    WARNED: { exists: true }, NOTIFIED: new File('asked'), eraseDir: () => 'erase', queueDir: () => 'queue', accountKey: () => 'a',
+    WARNED: { exists: true }, NOTIFIED: new File('asked'), queueDir: () => 'queue', accountDir: () => 'folder', accountKey: () => 'a', accountId: () => 'a',
+    eraseDir: () => ({ toString: () => 'erase', list: () => [...disk.keys()].filter((k) => k.startsWith('erase/')) }), forgetDays: (_, days) => S.forgotten.push(...days),
     runningFile: (n) => new File('running', n),
     rec: ref(null), pairingRef: ref({}), recent: ref([]), partStartedMs: ref(0), endExpected: ref(false), endsAt: ref(0),
     offSeen: ref(false), checking: ref(false), onStatus: ref(null), chain: ref(Promise.resolve()),
@@ -100,12 +104,13 @@ function phone(t, OS = 'ios') {
     setAudioModeAsync: async (m) => { S.mode = m.interruptionMode; },
   };
   ctx.serial = (fn) => (ctx.chain.current = ctx.chain.current.then(fn, fn));
-  const api = new Function(...Object.keys(ctx), `${options}${body}\nreturn { toggleRecording, watch, eraseRecent };`)(...Object.values(ctx));
+  const api = new Function(...Object.keys(ctx), `${options}${erasing}${body}\nreturn { toggleRecording, watch, eraseRecent, readRecent };`)(...Object.values(ctx));
   const settle = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
   return {
     S, ctx,
     tap: async () => { api.toggleRecording(); await settle(); },
     erase: async () => { api.eraseRecent(); await settle(); },
+    reopen: () => { ctx.recent.current = []; api.readRecent({}); return ctx.recent.current.map((x) => x.name); }, // the app was closed
     // The regular check, and its second look 300 ms later.
     check: async (n = 1) => { while (n--) { t.mock.timers.tick(4700); api.watch(); await settle(); t.mock.timers.tick(300); await settle(); } },
     look: async () => { api.watch(); await settle(); },
@@ -236,9 +241,41 @@ test('erasing: the running part disappears; while interrupted, it does not turn 
   await p.erase();
   assert.deepEqual(p.queue(), []);
   assert.equal(p.S.mic, false);
-  assert.equal(p.notice(), 'Effacé.');
+  assert.equal(p.notice(), 'Effacé ici. Sur le PC dès qu’il répond.'); // the request waits
+  assert.deepEqual(p.S.forgotten, ['2026-12-25']);
   await p.check();
   assert.equal(p.S.mic, true);
+  p.S.disk.delete([...p.S.disk.keys()].find((k) => k.startsWith('erase/'))); // the PC has it
+  await p.erase();
+  assert.equal(p.notice(), 'Effacé. L’enregistrement continue.'); // nothing had left the phone
+});
+
+test('the parts to erase outlive the app, for 15 minutes; never at the cost of a part', async (t) => {
+  const p = phone(t, 'android');
+  await p.tap();
+  p.wait(900010); await p.finish();
+  p.wait(120000);
+  assert.deepEqual(p.reopen(), ['2026-12-25_10-00-00 1.m4a']);
+  p.wait(840000);
+  assert.deepEqual(p.reopen(), []);
+  p.S.full = true;
+  await p.finish();
+  assert.equal(p.queue().length, 2);
+  assert.equal(p.ctx.recent.current.length, 1); // in memory at least
+  p.S.texts['folder/recent.json'] = '[{"na';
+  assert.deepEqual(p.reopen(), []);
+});
+
+test('erasing touches the parts of this account only', async (t) => {
+  const p = phone(t, 'android');
+  await p.tap(); p.wait(900010); await p.finish(); await p.tap();
+  const [name] = p.queue(), theirs = { ...p.ctx.recent.current[0], account: 'b', queue: 'theirs' };
+  p.S.disk.set(`theirs/${name}`, 9);
+  p.ctx.recent.current.push(theirs);
+  await p.erase();
+  assert.deepEqual(p.queue(), []);
+  assert.ok(p.S.disk.has(`theirs/${name}`));
+  assert.deepEqual(p.ctx.recent.current, [theirs]);
 });
 
 test('erasing the parts of a first day: the first text is followed from the first part kept, or not at all', async (t) => {

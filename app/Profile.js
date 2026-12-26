@@ -4,7 +4,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, FlatList, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { accountName, basicAuth, dayLabel, deletedOn, spoken } from './logic';
+import {
+  NO_CHOICE, accountId, accountName, allAudios, audioFate, basicAuth, dayLabel, deletedOn, givesTime, keepAll, keepAudio,
+  leavingWithTheRest, nextAudios, olderAudios, spoken,
+} from './logic';
 import { checkPc } from './Guide';
 import { AI_STATE } from './Ai';
 import { Button, C, T, TOP } from './theme';
@@ -25,19 +28,33 @@ async function pc(pairing, file, body) {
   }
 }
 
-export default function Profile({ pairing, ai, onClose, onPair, onAi }) {
+const readSettings = async (pairing) => {
+  const read = { ...NO_CHOICE, ...(await pc(pairing, 'settings.json')) };
+  return { ...read, keep: Array.isArray(read.keep) ? read.keep : [] };
+};
+
+// Another account starts from nothing: its choices are never mixed with those of the one before.
+export default function Profile(props) {
+  return <Account key={props.pairing ? accountId(props.pairing) : ''} {...props} />;
+}
+
+function Account({ pairing, ai, onClose, onPair, onAi }) {
   const [state, setState] = useState(null); // of the PC: { ok | error, text }
   const [audios, setAudios] = useState(null);
   const [settings, setSettings] = useState(null); // null: not read yet, so nothing can be changed
   const [error, setError] = useState(null);
   const saving = useRef(Promise.resolve());
+  const known = useRef(null); // the settings the PC has
+  const waiting = useRef([]); // changes shown but not sent yet
 
   const check = () => { setState({ text: 'Vérification…' }); checkPc(pairing).then(setState); };
+  const show = () => setSettings(known.current && waiting.current.reduce((now, change) => change(now), known.current));
   const load = async () => {
     try {
-      const [list, chosen] = await Promise.all([pc(pairing, 'audios.json'), pc(pairing, 'settings.json')]);
+      const [list, chosen] = await Promise.all([pc(pairing, 'audios.json'), readSettings(pairing)]);
       setAudios(list?.audios.reverse() ?? null);
-      setSettings({ audio: 'keep', since: null, keep: [], ...chosen });
+      known.current = chosen;
+      show();
       setError(list ? null : 'Le PC doit être mis à jour pour gérer les audios.');
     } catch {
       setError('Audios indisponibles : le PC ne répond pas.');
@@ -49,30 +66,44 @@ export default function Profile({ pairing, ai, onClose, onPair, onAi }) {
     return () => sub.remove();
   }, [onClose]);
 
-  // Shown at once, sent one after the other; if the PC did not get it, shows again what the PC has.
-  const save = (next) => {
-    setSettings(next);
-    saving.current = saving.current.then(() => pc(pairing, 'settings.json', next)).catch(() => {
-      Alert.alert('Non enregistré', 'Le PC n’a pas reçu ton choix. Réessaie quand il est joignable.');
-      return load();
+  // Shown at once, sent one after the other, each on top of what the PC has then: another phone may have ticked
+  // something since. If the PC did not get one, shows again what was there before.
+  const save = (change) => {
+    waiting.current = [...waiting.current, change];
+    show();
+    saving.current = saving.current.then(async () => {
+      if (!waiting.current.includes(change)) return; // the one before failed
+      try {
+        const next = change(await readSettings(pairing));
+        await pc(pairing, 'settings.json', next);
+        known.current = next;
+        waiting.current = waiting.current.filter((c) => c !== change);
+        show();
+      } catch {
+        waiting.current = [];
+        show();
+        Alert.alert('Non enregistré', 'Le PC n’a pas reçu ton choix. Réessaie quand il est joignable.');
+        await load();
+      }
     });
   };
   const deleting = settings?.audio === 'delete';
+  const older = deleting && audios ? olderAudios(audios, settings).length : 0;
+  const patient = givesTime(audios ?? []);
+  const canStay = deleting && patient && leavingWithTheRest(audios, settings).length > 0;
+  // Android shows neither red nor more than three buttons: the words alone must be enough.
   const onDelete = (on) => {
-    if (!on) { save({ ...settings, audio: 'keep' }); return; }
-    const choose = (since) => save({ ...settings, audio: 'delete', since });
-    const old = audios?.length ?? 0;
-    Alert.alert('Supprimer les audios après transcription ?',
-      `Chaque audio est supprimé 24 h après sa transcription, sauf ceux que tu coches. Le texte reste. Un audio supprimé ne peut pas être récupéré.${old ? '\n\nSi tu inclus ceux déjà là, les plus anciens sont supprimés tout de suite.' : ''}`,
-      [
-        { text: 'Annuler', style: 'cancel' },
-        { text: 'Oui, pour les prochains', onPress: () => choose(new Date().toISOString()) },
-        ...(old ? [{ text: `Oui, et ceux déjà là (${old})`, style: 'destructive', onPress: () => choose(null) }] : []),
-      ]);
+    if (!on) { save(keepAll); return; }
+    Alert.alert('Supprimer les prochains audios ?',
+      `Chaque nouvel audio sera supprimé du PC 24 h après sa transcription, sauf ceux que tu coches. Le texte reste.${audios.length ? '\n\nLes audios déjà là sont gardés.' : ''}`,
+      [{ text: 'Annuler', style: 'cancel' }, { text: 'Oui, supprimer les prochains', onPress: () => save(nextAudios(audios)) }]);
   };
-  const tick = (name) => save({
-    ...settings, keep: settings.keep.includes(name) ? settings.keep.filter((n) => n !== name) : [...settings.keep, name],
-  });
+  const one = older === 1;
+  const onOlder = () => Alert.alert(one ? 'Supprimer aussi l’audio déjà là ?' : `Supprimer aussi les ${older} audios déjà là ?`,
+    `${patient
+      ? `${one ? 'Il sera supprimé' : 'Ils seront supprimés'} dans 24 h. D’ici là, tu peux changer d’avis ici.`
+      : `${one ? 'Il est supprimé' : 'Ils sont supprimés'} tout de suite. On ne peut pas revenir en arrière.`} Le texte reste.`,
+    [{ text: 'Annuler', style: 'cancel' }, { text: one ? 'Oui, le supprimer' : 'Oui, les supprimer', style: 'destructive', onPress: () => save(allAudios()) }]);
 
   return (
     <View style={s.screen}>
@@ -105,8 +136,10 @@ export default function Profile({ pairing, ai, onClose, onPair, onAi }) {
                       <Switch value={deleting} onValueChange={onDelete} trackColor={{ true: C.green, false: C.box }} thumbColor={C.text} accessibilityLabel="Supprimer les audios après transcription" />
                     </View>
                     <Text style={s.muted}>{deleting
-                      ? 'Chaque audio est supprimé du PC 24 h après sa transcription. Coche ceux que tu veux garder. Le texte reste.'
+                      ? `Chaque ${settings.since ? 'nouvel ' : ''}audio est supprimé du PC 24 h après sa transcription. Coche ceux que tu veux garder. Le texte reste.`
                       : 'Tous tes audios sont gardés sur le PC.'}</Text>
+                    {older > 0 && <Button quiet label={one ? 'Supprimer aussi l’audio déjà là' : `Supprimer aussi les ${older} audios déjà là`} onPress={onOlder} />}
+                    {canStay && <Button quiet label="Garder les audios déjà là" onPress={() => save(nextAudios(audios))} />}
                     {!audios.length && <Text style={[s.muted, s.gap]}>Aucun audio sur le PC.</Text>}
                   </>
                 )}
@@ -116,14 +149,13 @@ export default function Profile({ pairing, ai, onClose, onPair, onAi }) {
         }
         renderItem={({ item: a }) => {
           const kept = settings.keep.includes(a.name);
-          const end = deletedOn(a, settings);
-          const choice = deleting && (kept || end !== null);
+          const choice = deleting && (kept || deletedOn(a, settings) !== null);
           return (
-            <Pressable onPress={() => tick(a.name)} disabled={!choice} style={({ pressed }) => [s.row, pressed && s.pressed]}
+            <Pressable onPress={() => save(keepAudio(a.name, !kept))} disabled={!choice} style={({ pressed }) => [s.row, pressed && s.pressed]}
               accessibilityRole="checkbox" accessibilityState={{ checked: kept, disabled: !choice }}>
               <View style={s.flex}>
                 <Text style={s.text}>{a.start ? `${dayLabel(a.start.slice(0, 10))}, ${a.start.slice(11, 16)}` : a.name}</Text>
-                <Text style={s.muted}>{[a.seconds && spoken(a.seconds), deleting && (kept ? 'gardé' : end ? `supprimé ${end}` : 'gardé, plus ancien que ton choix')].filter(Boolean).join(', ')}</Text>
+                <Text style={s.muted}>{[a.seconds && spoken(a.seconds), audioFate(a, settings)].filter(Boolean).join(', ')}</Text>
               </View>
               {choice && <View style={[s.box, kept && s.boxOn]}>{kept && <Text style={s.check}>✓</Text>}</View>}
             </Pressable>
