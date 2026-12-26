@@ -306,7 +306,7 @@ def write(path, text):
     """Only if it changed, and never half-written, even if the power goes."""
     if path.exists() and path.read_text() == text:
         return
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name("write.tmp")  # not longer than the name itself, which may be at the limit
     try:
         with open(tmp, "w") as f:
             f.write(text)
@@ -558,7 +558,7 @@ def handle(owner, path, attempts, work):
     """Runs work() on a recording, then files it in done/ or failed/. It stays in the inbox, to be
     tried again, if the disk is at fault. Deleted only by expire() or erase(), if asked."""
     key, tried = str(path.relative_to(INBOX)), attempts.get(str(path.relative_to(INBOX)), 0)
-    save = lambda: write(DATA / "attempts.json", json.dumps(attempts, ensure_ascii=False))
+    save = lambda: write(DATA / "attempts.json", json.dumps(attempts))  # ASCII: a name may not be valid UTF-8
     error = None
     try:
         if tried >= MAX_ATTEMPTS:
@@ -570,6 +570,7 @@ def handle(owner, path, attempts, work):
             attempts[key] = tried + 1
             save()  # before the work: nothing can be written after a kill
             try:
+                path.name.encode()  # not UTF-8: no transcript can carry this name, known before hours of work
                 work()
             except MemoryError:
                 log.exception("Not enough memory for %s/%s (attempt %d)", owner, path.name, tried + 1)
@@ -582,7 +583,12 @@ def handle(owner, path, attempts, work):
         dest = (FAILED if error else DONE) / owner
         dest.mkdir(parents=True, exist_ok=True)
         if error:
-            write(dest / f"{path.name}.error.txt", f"{error}\n")
+            try:
+                write(dest / f"{path.name}.error.txt", f"{error}\n")
+            except OSError as e:
+                if e.errno in PASSING:
+                    raise
+                log.warning("No .error.txt for %s/%s (%s)", owner, path.name, e.strerror)  # name too long
         shutil.move(path, dest / path.name)
         attempts.pop(key, None)
         save()

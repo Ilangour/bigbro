@@ -42,9 +42,14 @@ class FakeWhisper:
             raise IndexError("boolean index did not match")  # what faster-whisper 1.2.1 does
         segments[0][0]["words"] = [{"start": 0.5, "end": 1.5}]
         return 1.5
-got = transcribe(FakeWhisper(), np.zeros(3001 * 160, dtype="float32"), [{"start": 0, "end": 3001 * 160}])
-assert [(s["text"], s["words"]) for s in got] == [("Le bateau rentre.", [(0.5, 1.5)]), ("Merci.", [(30.0, 32.0)])], got
-print("ok words not aligned")
+try:
+    import faster_whisper  # absent from the GitHub job (numpy only); the pre-commit runs this one in the image
+except ModuleNotFoundError:
+    print("skipped: words not aligned (no faster-whisper here)")
+else:
+    got = transcribe(FakeWhisper(), np.zeros(3001 * 160, dtype="float32"), [{"start": 0, "end": 3001 * 160}])
+    assert [(s["text"], s["words"]) for s in got] == [("Le bateau rentre.", [(0.5, 1.5)]), ("Merci.", [(30.0, 32.0)])], got
+    print("ok words not aligned")
 
 # Recognition of known voices
 import numpy as np
@@ -215,6 +220,7 @@ def process(path, whisper, diarizer, voices, out):
         if mode == "stop": os.kill(os.getpid(), 15)  # docker stop
         if mode == "memory": raise MemoryError
         if mode == "bad": raise ValueError("not audio")
+    if path.stem[-1] == "3": raise ValueError("not audio")
     if mode == "full" and rounds[0] < 6: raise OSError(errno.ENOSPC, "No space left on device")
     out.mkdir(parents=True, exist_ok=True)
     t.write(out / f"{path.stem}.json", "{}")
@@ -227,10 +233,10 @@ if mode == "full-everywhere":  # not even the count of attempts
     t.write = write
 t.main()
 """
-def queue(mode, starts=1, rounds=3):
+def queue(mode, starts=1, rounds=3, more=()):
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
-        for f in ("mia/1", "mia/2", "zoe/1"):
+        for f in ("mia/1", "mia/2", "zoe/1", *more):
             owner, n = f.split("/")
             path = d / "inbox" / owner / f"2026-12-20_09-00-00 {n}.m4a"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -258,6 +264,12 @@ started, *files, why, left = queue("memory", rounds=8)  # an attempt each time
 assert files == [[], ["mia/2", "zoe/1"], ["mia/1"]] and started[0].count("mia 1") == 3 and left == {}, (started, files)
 started, *files, why, left = queue("bad")
 assert files == [[], ["mia/2", "zoe/1"], ["mia/1"]] and why == "ValueError: not audio\n", (started, files, why)
+for name, reason, tries in (("r\udce93", "UnicodeEncodeError", 0),  # not UTF-8 (byte E9): no work done for nothing
+                            ("a" * 220 + "3", "not audio", 1),      # 245 bytes: just room for .error.txt
+                            ("a" * 230 + "3", "", 1)):              # 255 bytes, the most: no room for it
+    started, *files, why, left = queue("name", starts=2, more=[f"mia/{name}"])
+    assert files == [[], ["mia/1", "mia/2", "zoe/1"], ["mia/3"]] and left == {}, (name, files, left)
+    assert (reason in why if reason else not why) and sum(s.count("mia 3") for s in started) == tries, (name, why, started)
 started, *files, why, left = queue("stop", starts=5)  # stopping the service is not a failed attempt
 assert files == [["mia/1", "mia/2", "zoe/1"], [], []] and not any(left.values()), (started, files, left)
 print("ok queue")
@@ -273,4 +285,5 @@ with tempfile.TemporaryDirectory() as d:
     out = Path(d) / "a.json"
     r = subprocess.run([sys.executable, "-c", KILLED, str(out)], env={**os.environ, "PYTHONPATH": str(Path(__file__).parent)})
     assert r.returncode == 137 and not out.exists() and not list(Path(d).glob("*.json"))
+    T.write(Path(d) / ("a" * 250 + ".json"), "x")  # as long as a name can be
 print("ok write")
