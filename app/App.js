@@ -12,7 +12,7 @@ import {
   accountId, accountName, basicAuth, msUntilPartEnd, parsePairing, PART_S, partName, partsToErase, recordingPrefix, sendAll, uploadUrl,
 } from './logic';
 import { clockMoved, cutAt, decide, hhmm, nearlyFull, resumedText } from './recording';
-import { firstText, follows } from './firstday';
+import { firstText, follows, onSent } from './firstday';
 import Dashboard, { useDashboard } from './Dashboard';
 import { ask } from './Days';
 import Guide from './Guide';
@@ -87,31 +87,34 @@ const refresh = () => show({ waiting: queued(pairingRef.current), recording: rec
 // Kept in the folder of the account: the first text is followed across launches, and told only once.
 const firstFile = (p) => new File(accountDir(p), 'first-text.json');
 const readFirst = (p) => { try { const f = firstFile(p); return f.exists ? JSON.parse(f.textSync()) : null; } catch { return null; } };
-const keepFirst = (p, first) => { firstFile(p).writeSync(JSON.stringify(first)); show({ first }); };
+const keepFirst = (p, first) => {
+  try { firstFile(p).writeSync(JSON.stringify(first)); } catch { /* phone full: the sending goes on */ }
+  if (accountKey(p) === accountKey(pairingRef.current)) show({ first });
+};
 
 // Asks the PC what became of the last part sent, until this account has a text.
-function useFirstText(pairing, last) {
+function useFirstText(pairing, part) {
   useEffect(() => { show({ first: pairing && readFirst(pairing) }); }, [pairing]);
   useEffect(() => {
-    if (!pairing || !follows(readFirst(pairing), last)) return undefined;
+    if (!pairing || !follows(readFirst(pairing))) return undefined;
     let current = true, timer = null, looked = false;
     const look = async () => {
       if (AppState.currentState !== 'active') return;
       try {
         const answer = await ask(pairing, 'days');
         if (!current) return;
-        let first = firstText(answer, last, readFirst(pairing));
+        let first = firstText(answer, readFirst(pairing));
         // Nothing is read that fast: it is about a trial made in the same minute.
         if (first.state === 'silent' && !looked) first = { ...first, state: 'writing' };
         looked = true;
         keepFirst(pairing, first);
-        if (!follows(first, last)) clearInterval(timer);
+        if (!follows(first)) clearInterval(timer);
       } catch { /* PC unreachable: at the next look */ }
     };
     timer = setInterval(look, FIRST_MS);
     look();
     return () => { current = false; clearInterval(timer); };
-  }, [pairing, last]);
+  }, [pairing, part]);
 }
 
 export default function App() {
@@ -125,7 +128,7 @@ export default function App() {
   const [tab, setTab] = useState(rec.current ? 'record' : 'projects');
   const [trail, setTrail] = useState([]); // pages opened inside the tab
   const store = useDashboard(pairing);
-  useFirstText(pairing, sent[0] ?? first?.part);
+  useFirstText(pairing, first?.part);
   useEffect(() => { if (first?.state === 'ready' && tab === 'activity' && trail.some((x) => x.day)) keepFirst(pairing, { state: 'seen' }); }, [first, tab, trail]);
 
   const checking = useRef(false);
@@ -154,6 +157,7 @@ export default function App() {
         sessionType: rec.current && !rec.current.since ? 'foreground' : 'background',
       })).status);
       r.sent.map((name) => new File(queue, name)).forEach((f) => f.exists && f.delete()); // may have been erased meanwhile
+      if (r.sent.length) keepFirst(p, onSent(readFirst(p), names[0], r.sent.at(-1)));
       if (accountKey(pairingRef.current) === accountKey(p)) show({ sent: [...r.sent.reverse(), ...shown.sent].slice(0, 30) });
       if (pairingRef.current !== p) return; // paired again meanwhile: these errors are not its own
       show({ errors: r.failed });
@@ -281,7 +285,9 @@ export default function App() {
     // Even for a part not sent yet: its upload may be under way.
     if (names.length && pairingRef.current) new File(eraseDir(pairingRef.current), `erase-${Date.now()}.json`).writeSync(JSON.stringify({ names }));
     show({ sent: shown.sent.filter((n) => !names.includes(n)) });
-    if (names.includes(shown.first?.part)) keepFirst(pairingRef.current, null); // nothing to wait for any more
+    const { first } = shown; // nothing to wait for any more, or an earlier part
+    if (names.includes(first?.since)) keepFirst(pairingRef.current, null);
+    else if (names.includes(first?.part)) keepFirst(pairingRef.current, { ...first, state: 'unknown', part: shown.sent[0] ?? first.since });
     if (recording) try { await startRecording(); } catch { /* interrupted: at the next check */ }
     refresh();
     setNotice(rec.current && !rec.current.since ? 'Effacé. L’enregistrement continue.' : 'Effacé.');
@@ -376,6 +382,8 @@ export default function App() {
       if (!pairingRef.current) { setGuide(!rec.current); refresh(); return; }
       dropSharedCopies();
       adopt(pairingRef.current);
+      const awaited = readFirst(pairingRef.current);
+      if (follows(awaited) || awaited?.state === 'ready') setTab('record'); // where the first text is told
       setPairing(pairingRef.current);
       refresh();
       upload();

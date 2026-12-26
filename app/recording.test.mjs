@@ -95,7 +95,7 @@ function phone(t, OS = 'ios') {
     runningFile: (n) => new File('running', n),
     rec: ref(null), pairingRef: ref({}), recent: ref([]), partStartedMs: ref(0), endExpected: ref(false), endsAt: ref(0),
     offSeen: ref(false), checking: ref(false), onStatus: ref(null), chain: ref(Promise.resolve()),
-    refresh() {}, upload() {}, setNotice: (n) => S.notices.push(n), shown: { sent: [] }, show() {}, keepFirst() {},
+    refresh() {}, upload() {}, setNotice: (n) => S.notices.push(n), shown: { sent: [] }, show: (x) => Object.assign(ctx.shown, x), keepFirst: (_, first) => { ctx.shown.first = first; },
     requestRecordingPermissionsAsync: () => (S.dead ? new Promise(() => {}) : Promise.resolve({ granted: true })), requestNotificationPermissionsAsync: async () => { S.asked++; },
     setAudioModeAsync: async (m) => { S.mode = m.interruptionMode; },
   };
@@ -239,6 +239,19 @@ test('erasing: the running part disappears; while interrupted, it does not turn 
   assert.equal(p.notice(), 'Effacé.');
   await p.check();
   assert.equal(p.S.mic, true);
+});
+
+test('erasing the parts of a first day: the first text is followed from the first part kept, or not at all', async (t) => {
+  const p = phone(t, 'android'), { shown } = p.ctx;
+  const part = (n, endMs) => ({ name: `2026-12-25_09-00-00 ${n}.m4a`, account: 'a', queue: 'queue', startMs: 0, endMs });
+  const all = [part(1, Date.now() - 20 * 60000), part(2, Date.now())];
+  p.ctx.recent.current = all;
+  Object.assign(shown, { sent: [all[1].name, all[0].name], first: { state: 'writing', since: all[0].name, part: all[1].name } });
+  await p.erase();
+  assert.deepEqual(shown.first, { state: 'unknown', since: all[0].name, part: all[0].name });
+  p.ctx.recent.current = [part(1, Date.now())];
+  await p.erase();
+  assert.equal(shown.first, null);
 });
 
 test('the app opened again while it records: the part being written is never moved, the others are, once', () => {
