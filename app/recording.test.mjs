@@ -86,14 +86,14 @@ function phone(t, OS = 'ios') {
   };
   const ref = (v) => ({ current: v });
   const ctx = {
-    ...logic, ...recording, recorder, File, Platform: { OS, Version: 36 }, performance: { now: () => Date.now() - 5e11 },
+    ...logic, ...recording, theRecorder: () => recorder, File, Platform: { OS, Version: 36 }, performance: { now: () => Date.now() - 5e11 },
     AudioQuality: {}, IOSOutputFormat: {}, Alert: { alert: (title, text, buttons) => buttons.at(-1).onPress() },
     WARNED: { exists: true }, NOTIFIED: new File('asked'), eraseDir: () => 'erase', queueDir: () => 'queue', accountKey: () => 'a',
     runningFile: (n) => new File('running', n),
     rec: ref(null), pairingRef: ref({}), recent: ref([]), partStartedMs: ref(0), endExpected: ref(false), endsAt: ref(0),
     offSeen: ref(false), checking: ref(false), onStatus: ref(null), chain: ref(Promise.resolve()),
-    refresh() {}, upload() {}, setNotice: (n) => S.notices.push(n), setSent() {},
-    requestRecordingPermissionsAsync: async () => ({ granted: true }), requestNotificationPermissionsAsync: async () => { S.asked++; },
+    refresh() {}, upload() {}, setNotice: (n) => S.notices.push(n), shown: { sent: [] }, show() {},
+    requestRecordingPermissionsAsync: () => (S.dead ? new Promise(() => {}) : Promise.resolve({ granted: true })), requestNotificationPermissionsAsync: async () => { S.asked++; },
     setAudioModeAsync: async (m) => { S.mode = m.interruptionMode; },
   };
   ctx.serial = (fn) => (ctx.chain.current = ctx.chain.current.then(fn, fn));
@@ -234,5 +234,33 @@ test('erasing: the running part disappears; while interrupted, it does not turn 
   assert.equal(p.S.mic, false);
   assert.equal(p.notice(), 'Effacé.');
   await p.check();
+  assert.equal(p.S.mic, true);
+});
+
+test('the app opened again while it records: the part being written is never moved, the others are, once', () => {
+  const account = readFileSync(new URL('./account.js', import.meta.url), 'utf8');
+  const code = account.slice(account.indexOf('export function recover'), account.indexOf('// Gives the account the parts')).replace('export ', '');
+  const disk = new Set(['running/2026-12-25_10-00-00 1.m4a', 'running/2026-12-25_10-00-00 2.m4a']);
+  class File {
+    constructor(dir, name) { this.path = `${dir.path}/${name}`; this.name = name; this.size = 9; }
+    moveSync(to) { disk.delete(this.path); disk.add(to.path); }
+  }
+  const dir = (path) => ({ path, list: () => [...disk].filter((x) => x.startsWith(`${path}/`)).map((x) => new File({ path }, x.slice(path.length + 1))) });
+  const recover = new Function('File', 'recorderDir', 'queueDir', 'partsIn', 'leftovers', `${code}\nreturn recover;`)(
+    File, () => dir('running'), () => dir('queue'), (d) => d.list().map((f) => f.name), leftovers);
+  assert.equal(recover({}, '2026-12-25_10-00-00 2.m4a'), 1);
+  assert.equal(recover({}, '2026-12-25_10-00-00 2.m4a'), 0);
+  assert.deepEqual([...disk].sort(), ['queue/2026-12-25_10-00-00 1.m4a', 'running/2026-12-25_10-00-00 2.m4a']);
+  assert.equal(recover({}, null), 1); // stopped: nothing is being written
+  assert.equal(src.match(/recover\(pairingRef\.current, recordingName\(\)\)/g).length, 2); // both calls say what is being written
+});
+
+test('a question left without an answer, its screen closed, does not block the next recording', async (t) => {
+  const p = phone(t, 'android');
+  p.S.dead = true;
+  await p.tap();
+  assert.equal(p.S.mic, false);
+  p.S.dead = false;
+  await p.tap();
   assert.equal(p.S.mic, true);
 });
