@@ -5,7 +5,7 @@ COPY requirements.txt .
 RUN pip install --no-deps --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 # Non-root user, same uid as the transcriber (they share the /models volume).
 RUN useradd --uid 1000 --create-home bigbro && mkdir -m 1777 /models
-COPY rag.py app_api.py test_rag.py ./
+COPY rag.py app_api.py voices.py test_rag.py ./
 COPY migrations ./migrations
 USER bigbro
 CMD ["python", "rag.py"]

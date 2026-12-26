@@ -74,10 +74,16 @@ function cut(text, from, sentence, words) {
 // The answer of the PC, or of one that is not up to date: each passage is then a moment.
 export const momentsOf = (answer) => answer.moments ?? answer.passages.map((p) => ({ ...p, passages: [p] }));
 
+// Who spoke. names: { label: real name } of the PC, for the names corrected on the dashboard.
+export function nameOf(who, me, names) {
+  const real = names?.[who] ?? who;
+  return speakerName(who === me || (me && real?.toLowerCase() === me) ? me : real, me);
+}
+
 // "Toi, Nora, Voix 1": three at most, the voices without a name last.
-export function peopleIn(speakers, me) {
+export function peopleIn(speakers, me, corrected) {
   const rank = (who) => (who === me ? 0 : /^SPEAKER_\d+$/.test(who) ? 2 : 1);
-  const names = [...speakers].sort((a, b) => rank(a) - rank(b)).map((who) => speakerName(who, me));
+  const names = [...new Set([...speakers].sort((a, b) => rank(a) - rank(b)).map((who) => nameOf(who, me, corrected)))];
   return names.slice(0, 3).join(', ') + (names.length > 3 ? ` et ${names.length - 3} de plus` : '');
 }
 

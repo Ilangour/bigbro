@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  answerTo, asksSomething, bestLine, daysIn, locate, markedText, momentsOf, peopleIn, pieces, proofOf, questionFile, showsWho, wordsOf,
+  answerTo, asksSomething, bestLine, daysIn, locate, markedText, momentsOf, nameOf, peopleIn, pieces, proofOf, questionFile, showsWho, wordsOf,
 } from './search.js';
 
 const passage = (start, score, ...lines) => ({ start, score, text: [start.slice(0, 16), ...lines].join('\n') });
@@ -65,6 +65,20 @@ test('people of a moment', () => {
   assert.equal(peopleIn(['SPEAKER_00', 'marc', 'zoe'], 'zoe'), 'Toi, Marc, Voix 1');
   assert.equal(peopleIn(['SPEAKER_00', 'SPEAKER_01', 'alice', 'marc', 'zoe'], 'zoe'), 'Toi, Alice, Marc et 2 de plus');
   assert.equal(peopleIn([], 'zoe'), '');
+});
+
+test('names corrected on the dashboard', () => {
+  const names = { Mya: 'Mia', lio: 'Leo', leo: 'Léo' };
+  assert.equal(nameOf('leo', 'leo', names), 'Toi');
+  assert.equal(nameOf('Mya', 'leo', names), 'Mia');
+  assert.equal(nameOf('lio', 'leo', names), 'Toi');
+  assert.equal(nameOf('Mya', 'leo'), 'Mya'); // an older PC
+  assert.deepEqual([nameOf(null, 'leo', names), nameOf('unknown', 'leo', names), nameOf('SPEAKER_01', 'leo', names)], ['Voix inconnue', 'Voix inconnue', 'Voix 2']);
+  assert.equal(peopleIn(['Mya', 'mia', 'SPEAKER_00', 'leo'], 'leo', names), 'Toi, Mia, Voix 1');
+  const words = wordsOf(['devis Mia', 'Mya'].join(' ')); // what the PC looked for, and `also`
+  const line = bestLine({ passages: [passage('2026-12-15 09:00:00', 1, 'leo : Bonjour à tous. Le devis de Mya est arrivé.')] }, words);
+  assert.equal(line.text, 'Le devis de Mya est arrivé.');
+  assert.deepEqual(pieces(line.text, words).filter((p) => p.hit).map((p) => p.text), ['devis', 'Mya']);
 });
 
 test('a voice without a name is never taken for the only person named', () => {
