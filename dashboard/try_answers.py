@@ -68,7 +68,7 @@ def main():
     folder = data / "inbox"
     folder.mkdir()
     env = os.environ | {"DATA_DIR": str(data), "SECRETS_DIR": str(data / "secrets")}
-    count, seconds, dollars = defaultdict(int), [], 0
+    count, seconds, dollars, lengths = defaultdict(int), [], 0, []
     for i, (kind, question, passages, right, forbidden) in enumerate(jobs):
         t0 = time.monotonic()
         (folder / "question.json").write_text(json.dumps({"id": f"q{i}", "at": datetime.now().astimezone().isoformat(), "question": question, "me": "alice", "passages": passages}))
@@ -83,13 +83,17 @@ def main():
             ("error", "error" in a or a["id"] != f"q{i}"), ("invented line", not all(map(real, sources))),
             ("not found although it is there", right and a.get("none")), ("right passage not cited", right and sources and not cited),
             ("answered although nothing is there", right is None and sources),
+            ("told as someone else", re.search(r"\balice\b", a.get("text", ""), re.I)),  # the person: "tu as dit", never "Alice a dit"
             ("forbidden words", forbidden and re.search(forbidden, a.get("text", ""), re.I | re.S))] if bad]
         for name in wrong:
             count[name] += 1
         print(f"{'  !! ' + ', '.join(wrong) if wrong else 'ok'} | {kind} | {question}\n    {a.get('text') or a.get('error') or 'none'}", flush=True)
+        if "text" in a:
+            lengths.append(len(re.sub(r"\s*\[\d+\]", "", a["text"])))
         for s in sources:
             print(f"      [{s['n']}] {s['start'][:16]} {s['who']} : {s['text'][:110]}")
     print(f"\n{len(jobs)} questions, {sum(1 for j in jobs if j[3] is None)} without an answer; {dict(count) or 'nothing wrong'}\n"
+          f"{len(lengths)} answers, {statistics.mean(lengths or [0]):.0f} characters on average, the longest {max(lengths or [0])}\n"
           f"from file to file: median {statistics.median(seconds):.1f} s, slowest {max(seconds):.1f} s; API price ${dollars:.2f}")
 
 

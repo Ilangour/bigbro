@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt, looksLikeKey, accountId, accountName, deletedOn, partsToErase, daysTo, dueLabel, agenda, dueShort, saidLabel, snapshot, news, openMark } from './logic.js';
+import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt, looksLikeKey, accountId, accountName, deletedOn, partsToErase, daysTo, dueLabel, agenda, dueShort, saidLabel, snapshot, news, openMark, dueChoices, typedDay, awaitedFrom } from './logic.js';
 
 test('names match what the transcriber parses', () => {
   const prefix = recordingPrefix(new Date(2026, 11, 2, 9, 5, 7));
@@ -132,7 +132,7 @@ test('due dates in words, around midnight and the new year', () => {
     ['En retard de 2 jours', 'En retard de 1 jour', 'Aujourd’hui', 'Demain', 'Mardi 5 janv.']);
   assert.equal(dueLabel('2026-12-31', new Date(2026, 11, 31, 0, 0)), 'Aujourd’hui');
   assert.equal(daysTo('2027-03-29', new Date(2027, 2, 27, 23)), 2); // the clocks change in between
-  assert.deepEqual(['2026-02-31', 'mardi', '', null, undefined].map((d) => daysTo(d, now)), [null, null, null, null, null]);
+  assert.deepEqual(['2026-02-31', '2026-13-05', 'mardi', '', null, undefined].map((d) => daysTo(d, now)), [null, null, null, null, null, null]);
 });
 
 test('agenda: by urgency, and no task is lost', () => {
@@ -183,4 +183,30 @@ test('news: what the AI closed, until it is seen; a name has a capital and one l
   assert.deepEqual(news(back, { ...seen, entries: [openMark(back.projects[0], { what: 'x' })] }), []); // put back by the person
   const names = peopleOf([{ people: ['odile', 'Odile', 'leo'], theirs: [{ from: 'ODILE', what: 'z' }], episodes: [{ date: '2026-12-24', start: '09:00', people: ['odile', 'Odile'] }] }]);
   assert.deepEqual(names.map((x) => [x.name, x.episodes.length, x.awaited.length]), [['Odile', 1, 1], ['Leo', 0, 0]]);
+});
+
+test('a corrected task is not news, neither before nor after; nor an older one that comes back at the end', () => {
+  const board = (x, more) => ({ projects: [project('a', { mine: [x], ...more })] });
+  const seen = snapshot(board({ id: 't1', what: 'x' }));
+  assert.deepEqual(news(board({ id: 't1', what: 'y', was: 'x' }), seen), []);
+  assert.deepEqual(news(board({ id: 't1', what: 'x' }), snapshot(board({ id: 't1', what: 'y', was: 'x' }))), []);
+  const done = (...hours) => ({ done: hours.map((h) => ({ what: `n${h}`, date: '2026-12-24', at: `2026-12-24T${h}:00:00`, by: 'ai' })), older: { done: 1, refused: 0 } });
+  const before = JSON.parse(JSON.stringify(snapshot(board({ what: 'x' }, done(12, 11)))));
+  assert.deepEqual(news(board({ what: 'x' }, done(13, 12, 11, 10)), before).map((n) => n.text), ['n13']);
+});
+
+test('nobody and a role are not people; who is not known is said in words', () => {
+  const p = project('a', { people: ['Zoé', '?'], theirs: [{ from: '?', what: 'x', role: true }, { from: 'Fournisseur de pneus', what: 'y', role: true }, { from: '?', what: 'z' }, { from: 'Livreur', what: 'old board' }], episodes: [] });
+  assert.deepEqual(peopleOf([p]).map((x) => x.name), ['Livreur', 'Zoé']);
+  assert.deepEqual(news({ projects: [p] }, snapshot({ projects: [] })).map((n) => n.kind), ['On ne sait pas qui', 'Attendu de Fournisseur de pneus', 'On ne sait pas qui', 'Attendu de Livreur']);
+  assert.deepEqual(news({ projects: [p] }, { entries: ['a|Attendu|x', 'a|Attendu|y', 'a|Attendu|z', 'a|Attendu|old board'], blocked: [] }), []); // seen with an earlier version
+  assert.equal(awaitedFrom({ from: 'Léo' }), 'Léo');
+});
+
+test('another due date: a week by name, or typed', () => {
+  const now = new Date(2026, 11, 26, 23, 30); // a Saturday
+  assert.deepEqual(dueChoices(now).map((x) => x.join(' ')), ['2026-12-26 Aujourd’hui', '2026-12-27 Demain', '2026-12-28 Lundi', '2026-12-29 Mardi', '2026-12-30 Mercredi', '2026-12-31 Jeudi', '2027-01-01 Vendredi']);
+  assert.deepEqual(['12/01', '26/12', '25/12', '1-2', '29.02', '3/4/28', '12 01 2027', ' 5/1 '].map((t) => typedDay(t, now)),
+    ['2027-01-12', '2026-12-26', '2027-12-25', '2027-02-01', '2028-02-29', '2028-04-03', '2027-01-12', '2027-01-05']);
+  assert.deepEqual(['31/02', '5/13', '0/1', '12', '12/', 'mardi', '', '29/02/2027'].map((t) => typedDay(t, now)), Array(8).fill(null));
 });
