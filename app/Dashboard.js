@@ -536,7 +536,10 @@ function Project({ p, ticks, reading }) {
 
       {p.decisions.length > 0 && <Heading count={p.decisions.length}>Décisions</Heading>}
       {p.decisions.map((d) => (
-        <Item key={d.date + d.text} text={d.text} said={saidLabel(d, d.lean ? 'pas encore tranché, dit' : 'décidé')} source={d.source} open={open} />
+        <View key={d.date + d.text}>
+          <Item text={d.text} said={saidLabel(d, d.lean ? 'pas encore tranché, dit' : 'décidé')} source={d.source} open={open} />
+          {d.before?.map((b, i) => <Text key={i} style={s.earlier}>{saidLabel(b, 'Avant,')} : {b.text}</Text>)}
+        </View>
       ))}
 
       {p.people.length > 0 && <Heading>Personnes</Heading>}
@@ -875,6 +878,7 @@ const s = StyleSheet.create({
   shrink: { flexShrink: 1 },
   source: { flexDirection: 'row', gap: 4, minWidth: 44, minHeight: 44, marginTop: -8, paddingTop: 10 }, // the target is larger than the text, mostly below it
   unlinked: { paddingTop: 2, paddingBottom: 8 },
+  earlier: { ...T.small, color: C.dim, paddingBottom: 8 }, // what a decision replaced
   putBack: { marginTop: -10 },
   more: { width: 44, height: 44, marginTop: -8, marginLeft: -12, marginRight: -20, paddingTop: 11, alignItems: 'center', gap: 3, borderRadius: 8 },
   moreOn: { backgroundColor: C.raised },

@@ -44,8 +44,9 @@ found in them.
   `due`, `due_on` and `source`. Its wording stays. Said again, or partly done, with nothing new about its date: return nothing for it.
 - `closed`: ids of to-dos and awaited items now finished (`done`) or no longer needed because replaced or
   abandoned (`dropped`). Close only on clear evidence in the new piece.
-- `decisions`: what was settled. `lean`: true when it is a direction, not settled yet. `source` as above. `settled`: ids of
-  leaning decisions that are now settled.
+- `decisions`: what was settled, not what is already a task ("order 60 chairs"). `replaces`: when it goes back on, or corrects, a
+  decision of the dashboard, the `id` of that one, else null. `lean`: true when it is a direction, not settled yet. `source` as above.
+  `settled`: ids of leaning decisions that are now settled.
 - `private`: how many private passages you left out.
 
 # Rules

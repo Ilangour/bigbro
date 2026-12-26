@@ -60,7 +60,7 @@ SCHEMA = obj(
     awaited=many(obj(project=TEXT, who=TEXT, named=FLAG, what=TEXT, since=TEXT, due=MAYBE, due_on=MAYBE, source=SOURCE)),
     closed=many(obj(id=TEXT, how={"enum": ["done", "dropped"]})),
     changed=many(obj(id=TEXT, due=MAYBE, due_on=MAYBE, source=SOURCE)),
-    decisions=many(obj(project=TEXT, date=TEXT, text=TEXT, lean=FLAG, source=SOURCE)),
+    decisions=many(obj(project=TEXT, replaces=MAYBE, date=TEXT, text=TEXT, lean=FLAG, source=SOURCE)),
     settled=many(TEXT),
     private={"type": "integer"},
 )
@@ -104,6 +104,13 @@ def later(x, at):
     """Was this entry said after `at`? Both are the time shown by the phone. Without a source only the day is known."""
     q = x.get("source")
     return f"{q['date']}T{q['time']}" > at[:19] if q else x["since"] > at[:10]
+
+
+def order(a, b):
+    """Below 0 when the decision `a` was said before `b`, above when after: by the hour if both are known, else by the day."""
+    qa, qb = a.get("source"), b.get("source")
+    ka, kb = ((qa["date"], qa["time"]), (qb["date"], qb["time"])) if qa and qb else (a["date"], b["date"])
+    return (ka > kb) - (ka < kb)
 
 
 def as_first(x):
@@ -345,7 +352,9 @@ def apply(board, change, text, today, acts=(), until=None):
     def add(p, name, x, field):
         """Refuses an exact repeat, and what the person refused. What they did can have to be done again, if it was said after that."""
         if name == "decisions":  # the order of its words can change what it says
-            again = any(x[field].casefold() == y[field].casefold() for y in p[name])
+            alike = lambda y: x[field].casefold() == y[field].casefold()
+            # Replaced since: only what was said after that goes back to it.
+            again = any(alike(y) or (order(x, y) <= 0 and any(map(alike, y.get("before", [])))) for y in p[name])
         else:
             shown = next(q for q in view(board, acts)["projects"] if q["id"] == p["id"])
             alike = lambda y: key(x["what"]) in (key(y["what"]), key(y.get("was", y["what"]))) and ("from" in y) == ("from" in x)
@@ -360,6 +369,16 @@ def apply(board, change, text, today, acts=(), until=None):
             refused.append(f"repeat {x[field]!r}")
         else:
             p[name].insert(0, x)
+        return not again
+
+    def replace(p, new, i):
+        """The decision `i` goes inside `new`, already added, that takes its place. In doubt both stay."""
+        old = where.get(i, (None, None, None))[2]
+        if not any(old is y for y in p["decisions"]) or order(new, old) < 0 or (new.get("lean") and not old.get("lean")):
+            refused.append(f"replace {i!r}")
+            return
+        p["decisions"][:] = [y for y in p["decisions"] if y is not old]
+        new["before"] = [{k: v for k, v in old.items() if k != "before"}, *old.get("before", [])]  # the latest first
 
     def extra(x):
         """The optional fields that hold; a wrong one is dropped, not the entry."""
@@ -402,7 +421,9 @@ def apply(board, change, text, today, acts=(), until=None):
             people(p, [who] if named else [])
     for d in change["decisions"]:
         if p := target(d, d["date"]):
-            add(p, "decisions", {"date": d["date"], "text": d["text"].strip(), **({"lean": True} if d["lean"] else {}), **extra(d)}, "text")
+            x = {"date": d["date"], "text": d["text"].strip(), **({"lean": True} if d["lean"] else {}), **extra(d)}
+            if add(p, "decisions", x, "text") and d.get("replaces"):
+                replace(p, x, d["replaces"])
 
     for d in change["discussions"]:
         d |= {k: re.sub(r"^(?=\d:)", "0", d[k]) for k in ("start", "end")}  # 9:05
@@ -447,7 +468,7 @@ def apply(board, change, text, today, acts=(), until=None):
 def digest(board):
     """What Claude needs to know of the dashboard, as given by view(): all that is open, and the recent past."""
     out = []
-    bare = lambda entries: [{k: v for k, v in x.items() if k not in ("source", "first", "was", "role")} for x in entries]  # for the app
+    bare = lambda entries: [{k: v for k, v in x.items() if k not in ("source", "first", "was", "role", "before")} for x in entries]  # for the app
     for p in board["projects"]:
         out.append({k: p.get(k) for k in ("id", "name", "state", "health", "blocker", "people")} | {
             "todo": bare(p["mine"]), "awaited": bare(p["theirs"]),

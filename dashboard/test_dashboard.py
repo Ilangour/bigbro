@@ -1,4 +1,4 @@
-import tempfile
+import copy, tempfile
 from pathlib import Path
 
 import dashboard
@@ -137,6 +137,8 @@ b = {"updated": "", "projects": []}
 assert apply(b, EMPTY | {"todo": [{"project": "autre", "what": "x", "since": TODAY, "due": None}], "discussions": [talk(project="autre")]}, "", TODAY) == []
 assert [(p["id"], len(p["mine"]), len(p["episodes"])) for p in b["projects"]] == [("autre", 1, 1)]
 
+view = dashboard.view
+
 # Dates and sources: what does not hold is dropped, never the entry
 src = lambda text, day=TODAY: {"date": day, "time": "09:12:00", "text": text}
 task = lambda what, **k: {"project": "stock", "what": what, "since": TODAY, "due": None, "due_on": None, "source": None} | k
@@ -174,6 +176,66 @@ assert moves(move(todo, due_on="2026-12-31"), closed=[{"id": todo, "how": "dropp
 back_again = [ticked | {"to": "open", "seen": f"{TODAY}T23:59:59"}]  # closed by the AI, put back by the person
 assert moves(move(todo, due_on="2026-12-31"), acts=back_again) == [] and dashboard.view(b, back_again)["projects"][0]["mine"][0]["due_on"] == "2026-12-31"
 assert apply(b, {k: v for k, v in EMPTY.items() if k != "changed"}, "", TODAY) == []  # the answer of an older prompt
+
+# A decision replaces another: the old one goes inside it, the latest first.
+DAYS = ("2026-12-22", "2026-12-23", TODAY, "2026-12-25")
+all_day = "\n\n".join(f"## {day}, 00:00 to 23:00\n" + "\n".join(f"[{h:02}:00:00] Mia : on décide" for h in range(24)) for day in DAYS)
+
+
+def chosen(text, day, hour=None, replaces=None, lean=False, **k):
+    source = None if hour is None else {"date": day, "time": f"{hour:02}:00:00", "text": "on décide"}
+    return {"project": "stock", "replaces": replaces, "date": day, "text": text, "lean": lean, "source": source} | k
+
+
+def choose(b, *decisions, **more):
+    return apply(b, EMPTY | {"decisions": [*decisions]} | more, all_day, "2026-12-26")
+
+
+ids_of = lambda b: {x["text"]: x["id"] for q in b["projects"] for x in q["decisions"]}
+held = lambda b: [(x["text"], [y["text"] for y in x.get("before", [])]) for x in b["projects"][0]["decisions"]]
+
+
+def decided(*first, **k):
+    b = with_ids({"updated": "", "projects": [board()["projects"][0] | {"decisions": []}]})
+    assert choose(b, *first, **k) == []
+    return b
+
+
+b = decided(chosen("A", DAYS[0], 9))
+old = copy.deepcopy(b["projects"][0]["decisions"][0])
+assert choose(b, chosen("B", DAYS[1], 9, old["id"])) == [] and b["projects"][0]["decisions"][0]["before"] == [old]  # whole
+assert choose(b, chosen("C", TODAY, 9, ids_of(b)["B"])) == [] and held(b) == [("C", ["B", "A"])]
+assert not any("before" in y for y in b["projects"][0]["decisions"][0]["before"]) and "before" not in dashboard.digest(view(b, [])) and '"A"' not in dashboard.digest(view(b, []))
+assert dashboard.to_publish(view(b, []))["projects"][0]["decisions"] == b["projects"][0]["decisions"]
+# Said again in a part received late: a repeat. Said later: back to it, for real
+for late in (chosen("a", DAYS[0], 9), chosen("B", TODAY, 8), chosen("A", TODAY, 9), chosen("A", TODAY), chosen("A", DAYS[1], replaces=ids_of(b)["C"])):
+    assert choose(b, late) == [f"repeat {late['text']!r}"] and held(b) == [("C", ["B", "A"])], late
+assert choose(b, chosen("A", TODAY, 10, ids_of(b)["C"])) == [] and held(b) == [("A", ["C", "B", "A"])]
+b = decided(chosen("A", DAYS[0]))
+assert choose(b, chosen("B", DAYS[1], replaces=ids_of(b)["A"])) == choose(b, chosen("A", TODAY, replaces=ids_of(b)["B"])) == [] and held(b) == [("A", ["B", "A"])]
+# The new one is refused: the old one stays
+b = decided(chosen("A", DAYS[1], 9), chosen("Z", DAYS[1], 9))
+a, still = ids_of(b)["A"], repr(b)
+for wrong in (chosen("B", "2026-02-31", replaces=a), chosen("B", "2027-01-01", replaces=a), chosen("B", TODAY, 9, a, project="nope"), chosen("z", TODAY, 9, a), chosen("A", TODAY, 9, a)):
+    assert len(choose(b, wrong)) == 1 and repr(b) == still, wrong
+# Added, but it replaces nothing: said before the old one, unknown, not a decision, only leaning
+for new, *first in ((chosen("B", DAYS[1], 8), chosen("A", DAYS[1], 9)), (chosen("B", DAYS[0]), chosen("A", DAYS[1], 9)), (chosen("B", DAYS[0], 9), chosen("A", DAYS[1])),
+                    (chosen("B", TODAY, 9, "d999"), chosen("A", DAYS[1], 9)), (chosen("B", TODAY, 9, "t1"), chosen("A", DAYS[1], 9)), (chosen("B", TODAY, 9, lean=True), chosen("A", DAYS[1], 9))):
+    b = decided(*first)
+    new["replaces"] = new["replaces"] or ids_of(b)["A"]
+    assert choose(b, new) == [f"replace {new['replaces']!r}"] and held(b) == [("B", []), ("A", [])], new
+# The same day without an hour: nobody knows, Claude is believed. A leaning one gives way to both kinds, also when it is settled in the same answer
+for old, new, more in ((chosen("A", TODAY, 9), chosen("B", TODAY), ()), (chosen("A", TODAY, lean=True), chosen("B", TODAY, 9, lean=True), ()), (chosen("A", TODAY, 9, lean=True), chosen("B", TODAY, 10), ("A",))):
+    b = decided(old)
+    assert choose(b, new | {"replaces": ids_of(b)["A"]}, settled=[ids_of(b)[x] for x in more]) == [] and held(b) == [("B", ["A"])]
+b = decided(chosen("A", TODAY, 9, lean=True))
+assert choose(b, chosen("B", TODAY, 10, ids_of(b)["A"], lean=True), settled=[ids_of(b)["A"]]) == [f"replace {ids_of(b)['A']!r}"] and held(b) == [("B", []), ("A", [])]
+# In another project; twice in one answer: the first one replaces
+b = decided(chosen("A", DAYS[1], 9))
+a = ids_of(b)["A"]
+assert choose(b, chosen("B", TODAY, 9, a, project="autre")) == [f"replace {a!r}"] and set(ids_of(b)) == {"A", "B"}
+assert choose(b, chosen("C", TODAY, 9, a), chosen("D", TODAY, 9, a)) == [f"replace {a!r}"] and held(b) == [("D", []), ("C", ["A"])]
+assert choose(b, {k: v for k, v in chosen("E", TODAY, 9).items() if k != "replaces"}) == []  # the answer of an older prompt
 
 # Who is awaited: only a name goes among the people
 b = board()
@@ -274,9 +336,7 @@ for name in ("retry.json", "unreadable.json"):  # cut by a power loss: as if abs
 assert attempts(2) == [0]
 
 # --- What the person decides -------------------------------------------------------------------
-import copy, random, shutil
-view = dashboard.view
-
+import random, shutil
 
 def act(i, at, to="done", what="Envoyer le devis à Mia", entry="t1", source=None, project="shop"):
     return {"id": f"act{i}", "at": f"{at}+01:00", "set": "state", "project": project, "entry": entry, "text": what, "source": source, "to": to}
@@ -875,6 +935,21 @@ later_runs()
 (home / "dashboard.json").write_text("")
 later_runs()
 assert shown()["projects"][0]["id"] == "shop" and asked == []
+# The part that held a new decision is erased: the one it had replaced is back, as it was
+fill(0)
+dashboard.ask = lambda r, a: (writer(r, a), (EMPTY | {"decisions": [chosen(f"Prendre le {w}", "2026-12-26", project="shop", replaces=now_shown[0]["id"] if now_shown else None)
+                                                                    for w in W4[:2] if w in r.split("<new_transcript>")[1]]}, {}))[1]
+now_shown = []
+part(0)
+run()
+now_shown = shown()["projects"][0]["decisions"]
+part(1)
+run()
+assert [(x["text"], x["before"]) for x in shown()["projects"][0]["decisions"]] == [("Prendre le divorce", now_shown)]
+request(STEMS[1])
+later_runs()
+assert shown()["projects"][0]["decisions"] == now_shown and not written("divorce")
+dashboard.ask = writer
 # The first day: nothing read yet, or one batch on an empty board
 for count in (0, 1):
     fill(0)
