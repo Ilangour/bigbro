@@ -42,6 +42,27 @@ export function adopt(p) {
   if (done.exists) { if (mine.exists) done.delete(); else done.moveSync(mine); }
 }
 
+// What the person asked or recorded and the PC does not have yet, for waitingText().
+const actsDir = (p) => inside(accountDir(p), 'acts'); // see Dashboard.js
+export const waitingIn = (p) => ({ parts: partsIn(queueDir(p)).length, erasures: eraseDir(p).list().length, decisions: actsDir(p).list().length });
+
+// The same account at its new address (sameAccount): everything it keeps on this phone goes there, one file at a time,
+// what the PC does not have first. Cut in the middle, it is finished by calling it again. A file already there is never
+// replaced: the other one then stays, and its folder with it.
+export function follow(from, to) {
+  const move = (dir, dest) => {
+    for (const f of dir.list()) {
+      const there = new File(dest, f.name);
+      if (f instanceof File && !there.exists) f.moveSync(there);
+    }
+  };
+  const toSend = [queueDir, eraseDir, actsDir];
+  for (const dir of toSend) move(dir(from), dir(to));
+  move(accountDir(from), accountDir(to));
+  cacheDir(from).delete(); // texts of days, that an erasure would not reach there
+  if (toSend.every((dir) => !dir(from).list().length)) accountDir(from).delete();
+}
+
 // Copies of texts from the versions without accounts: nobody can tell whose they are, the PC has them.
 export function dropSharedCopies() {
   const old = new File(Paths.document, 'dashboard.json');

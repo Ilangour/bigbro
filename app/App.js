@@ -7,14 +7,14 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import { accountDir, adopt, dropSharedCopies, eraseDir, partsIn, queueDir, recover, runningFile } from './account';
+import { accountDir, adopt, dropSharedCopies, eraseDir, follow, partsIn, queueDir, recover, runningFile, waitingIn } from './account';
 import {
   accountId, accountName, basicAuth, msUntilPartEnd, parsePairing, PART_S, partName, partsToErase, recordingPrefix, sendAll, uploadUrl,
 } from './logic';
 import { clockMoved, cutAt, decide, hhmm, nearlyFull, resumedText } from './recording';
 import { firstText, follows, onSent } from './firstday';
 import Dashboard, { useDashboard } from './Dashboard';
-import { daysOf, stillRecent } from './kept';
+import { daysOf, sameAccount, stillRecent, waitingText } from './kept';
 import { ask, forgetDays } from './Days';
 import Guide from './Guide';
 import Ai from './Ai';
@@ -452,11 +452,17 @@ export default function App() {
       Alert.alert('Enregistrement en cours', 'Arrête-le avant de changer de compte.');
       return;
     }
-    const left = old ? queued(old).length : 0;
+    if (old && sameAccount(old, p)) {
+      Alert.alert('Ton PC a changé d’adresse', `C’est le même compte : ${accountName(p)}.\n\nTout ce qui attend sur ce téléphone partira à cette nouvelle adresse.`, [
+        { text: 'Annuler', style: 'cancel' },
+        { text: 'Continuer', onPress: () => usePairing(p) },
+      ]);
+      return;
+    }
     Alert.alert(`Compte : ${accountName(p)}`, [
       old && `Ce téléphone est relié à : ${accountName(old)}.`,
       'Tout ce que tu enregistres ira dans ce compte. Vérifie que c’est bien le tien.',
-      left > 0 && `${left} partie(s) en attente restent dans l’ancien compte. Elles partiront quand tu le relieras à nouveau.`,
+      old && waitingText(waitingIn(old)),
     ].filter(Boolean).join('\n\n'), [
       { text: 'Annuler', style: 'cancel' },
       { text: old ? 'Changer de compte' : 'C’est le mien', onPress: () => usePairing(p) },
@@ -464,17 +470,31 @@ export default function App() {
   };
 
   const usePairing = async (p) => {
-    if (rec.current && accountId(p) !== (pairingRef.current && accountId(pairingRef.current))) return; // started meanwhile
-    const same = pairingRef.current && accountId(p) === accountId(pairingRef.current);
+    const old = pairingRef.current;
+    if (rec.current && accountId(p) !== (old && accountId(old))) return; // started meanwhile
+    const same = old && accountId(p) === accountId(old), moved = old && !same && sameAccount(old, p);
     // A part that could not reach its queue must not go to the next account.
     if (!same) try { recover(pairingRef.current, recordingName()); } catch { Alert.alert('Compte inchangé', 'Une partie enregistrée n’a pas pu être rangée. Ferme l’appli, rouvre-la, puis réessaie.'); return; }
-    await SecureStore.setItemAsync('pairing', JSON.stringify(p));
+    try {
+      if (moved) {
+        forgetDays(old, []); // an answer on its way must not be kept in the folder that goes
+        follow(old, p); // before the pairing: cut in between, the same code scanned again finishes it
+      }
+      await SecureStore.setItemAsync('pairing', JSON.stringify(p));
+    } catch {
+      Alert.alert('Compte inchangé', 'Ce téléphone n’a pas pu garder la nouvelle adresse. Rien n’est perdu : scanne à nouveau le QR code.');
+      return;
+    }
+    // What can still be erased has moved too, and a recording started this very moment.
+    if (moved) [...recent.current, rec.current].filter((x) => x?.account === accountId(old)).forEach((x) => Object.assign(x, { queue: queueDir(p), account: accountId(p) }));
     pairingRef.current = p;
     authRefused.current = false;
     adopt(p);
     readRecent(p);
+    if (moved) keepRecent();
     setPairing(p);
-    if (!same) { show({ sent: [], notice: null }); setTrail([]); setAi(false); }
+    if (!same && !moved) show({ sent: [], notice: null });
+    if (!same) { setTrail([]); setAi(false); }
     show({ errors: {} });
     refresh();
     upload();
