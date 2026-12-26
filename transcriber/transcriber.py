@@ -409,6 +409,9 @@ def erase(owner):
                       FAILED / owner / f"{name}.error.txt", OUT / owner / f"{stem}.json", OUT / owner / f"{stem}.txt"):
                 f.unlink(missing_ok=True)
         request.unlink()  # last: a crash before this starts again
+        if not names:  # the app never asks for nothing
+            log.warning("A request to erase from %s could not be read: nothing was erased", owner)
+            continue
         log.info("Erased at the request of %s: %d recording(s)", owner, len(names))
 
 
@@ -723,10 +726,10 @@ def handle(owner, path, attempts, work):
 
 
 def to_disk(known):
-    """Forces each new recording of the inbox to the disk, once: Apache does not, and the phone has already deleted
-    its copy. Neither reads nor moves anything. known: those already done; returns those there now."""
+    """Forces each new recording of the inbox, and each request to erase, to the disk, once: Apache does not, and the
+    phone has already deleted its copy. Neither reads nor moves anything. known: those already done; returns those there now."""
     here = set()
-    for _, path in pending():
+    for path in [*(p for _, p in pending()), *INBOX.glob("erase-*.json"), *INBOX.glob("*/erase-*.json")]:
         try:
             st = path.stat()
             key = (path, st.st_ino, st.st_mtime_ns)
@@ -739,10 +742,10 @@ def to_disk(known):
                     os.fsync(fd)
                 finally:
                     os.close(fd)
-        except FileNotFoundError:  # erased, or already transcribed
+        except FileNotFoundError:  # erased, or already dealt with
             pass
         except OSError as e:  # once: a second fsync would say yes without having written anything
-            log.warning("A recording may not be on the disk yet (%s)", e.strerror)
+            log.warning("A file received may not be on the disk yet (%s)", e.strerror)
     return here
 
 

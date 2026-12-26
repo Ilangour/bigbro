@@ -296,6 +296,20 @@ export default function App() {
   const eraseRecent = () => serial(async () => {
     const recording = rec.current && !rec.current.since;
     const { names } = partsToErase(mine(), Date.now()), erased = mine().filter((x) => names.includes(x.name)); // of this account only
+    // Written down first: nothing is deleted here that the PC would keep. Moved once whole: upload() sends all it finds there.
+    // Even for a part not sent yet: its upload may be under way.
+    if (names.length && pairingRef.current) {
+      const draft = new File(accountDir(pairingRef.current), 'erase.tmp');
+      try {
+        draft.writeSync(JSON.stringify({ names }));
+        const request = (n) => { const f = new File(eraseDir(pairingRef.current), `erase-${n}.json`); return f.exists ? request(n + 1) : f; };
+        await draft.move(request(Date.now()));
+      } catch {
+        try { if (draft.exists) draft.delete(); } catch { /* written over the next time */ }
+        setNotice('Rien n’a été effacé : ce téléphone n’a pas pu garder ta demande. Libère de la place, puis réessaie.');
+        return;
+      }
+    }
     if (recording) {
       endExpected.current = false;
       try { await theRecorder().stop(); } catch { /* already stopped */ }
@@ -307,8 +321,6 @@ export default function App() {
     recent.current = recent.current.filter((x) => !erased.includes(x));
     keepRecent();
     if (names.length && pairingRef.current) forgetDays(pairingRef.current, daysOf(erased));
-    // Even for a part not sent yet: its upload may be under way.
-    if (names.length && pairingRef.current) new File(eraseDir(pairingRef.current), `erase-${Date.now()}.json`).writeSync(JSON.stringify({ names }));
     show({ sent: shown.sent.filter((n) => !names.includes(n)) });
     const { first } = shown; // nothing to wait for any more, or an earlier part
     if (names.includes(first?.since)) keepFirst(pairingRef.current, null);
@@ -514,7 +526,7 @@ export default function App() {
             {full && <Text style={[s.notice, s.centered]}>Presque plus de place sur ce téléphone.</Text>}
           </View>
           {erasable && <Button quiet erase label="Effacer les 15 dernières minutes" onPress={onErasePress} style={s.center} />}
-          {notice && <Text style={s.notice}>{notice}</Text>}
+          {notice && <Text style={notice.startsWith('Effacé.') ? s.muted : s.notice}>{notice}</Text>}
 
           <Text style={s.section}>Envois</Text>
           {waiting.length === 0 && <Text style={[s.muted, sent.length > 0 && s.ok]}>{sent.length ? 'Tout est arrivé sur ton PC.' : 'Rien en attente.'}</Text>}

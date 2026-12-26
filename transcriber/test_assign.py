@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 from datetime import datetime
+from unittest import TestCase
 from transcriber import assign_speakers
 
 turns = [(0.0, 4.0, "SPEAKER_00"), (4.0, 9.0, "SPEAKER_01"), (9.0, 9.5, "SPEAKER_00")]
@@ -330,7 +331,10 @@ with tempfile.TemporaryDirectory() as d:
     (T.INBOX / "nora" / "erase-1.json").write_text(json.dumps({"names": [name(2), "../leo/" + name(3), "x", 4]}))
     (T.INBOX / "erase-2.json").write_text("not json")
     T.time.time = lambda: now
-    T.tidy()
+    with TestCase().assertLogs("transcriber") as logs:
+        T.tidy()
+    assert [x.getMessage() for x in logs.records if "erase" in x.getMessage().lower()] == [
+        "A request to erase from leo could not be read: nothing was erased", "Erased at the request of nora: 1 recording(s)"]
     assert left("nora") == [1, 3, 4, 5] and left("leo") == [1, 3, 5]  # only theirs
     assert not (T.OUT / "nora" / "2026-12-25_10-00-00 2.txt").exists() and T.names_in("erased", "nora") == {name(2)}
     assert not list(T.INBOX.rglob("erase-*"))
@@ -440,9 +444,12 @@ os.fsync = fsync
 def process(path, *_):
     new = path.with_name("2026-12-20_10-00-00 1.m4a")
     new.write_bytes(b"x")
+    asked = [new.with_name("erase-1.json"), new.parents[1] / "erase-2.json"]
+    for f in asked:
+        f.write_text("{}")
     (new.parent / "gone.m4a").symlink_to("nowhere")
     time.sleep(1)
-    print(synced.count(str(new)), synced.count(str(path)), new.exists(), flush=True)
+    print(synced.count(str(new)), synced.count(str(path)), new.exists(), *(synced.count(str(f)) for f in asked), flush=True)
     os._exit(0)
 t.process = process
 t.main()
@@ -455,7 +462,7 @@ if sys.platform == "linux":
         os.utime(path, (datetime.now().timestamp() - 99,) * 2)
         r = subprocess.run([sys.executable, "-c", LONG], capture_output=True, text=True,
                            timeout=60, env={**os.environ, "DATA_DIR": str(path.parents[2]), "PYTHONPATH": str(Path(__file__).parent)})
-        assert r.stdout == "1 1 True\n", (r.stdout, r.stderr)
+        assert r.stdout == "1 1 True 1 1\n", (r.stdout, r.stderr)
 print("ok on the disk")
 
 # A transcript is complete or absent under its name, even if the power goes while it is written
