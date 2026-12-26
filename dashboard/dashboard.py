@@ -128,6 +128,14 @@ def about(board, acts):
     return out
 
 
+def remember(board, acts):
+    """Copies in each act the task it is about, whole: an erasure can take it off the board, and Claude, told that it was
+    refused or done, does not add it again. An act that matches nothing keeps what it had."""
+    task = {a["id"]: {k: v for k, v in entries[0].items() if k not in ("id", "date", "at", "by")}
+            for a, entries in about(board, [a for a in acts if a["set"] == "state"]) if entries}
+    return [a | {"task": task[a["id"]]} if a["id"] in task else a for a in acts]
+
+
 def renamer(acts, heard):
     """(name -> its real name, corrections still in force). Names that differ only by capitals are one person.
     heard: every name on the board."""
@@ -150,7 +158,9 @@ def renamer(acts, heard):
         spelling[fold(n)] = n
     spelling |= {fold(to): to for _, to in real.values()}
     name = lambda n: spelling.get(fold(walk(n)), walk(n))
-    return name, {n: name(n) for n, _ in real.values() if fold(name(n)) != fold(n)}
+    # A name the person typed, then corrected, was never heard: it is not shown as such.
+    typed = {fold(a["to"]) for a in acts if a["to"]} - set(map(fold, heard))
+    return name, {n: name(n) for n, _ in real.values() if fold(name(n)) != fold(n) and fold(n) not in typed}
 
 
 def view(board, acts):
@@ -161,7 +171,8 @@ def view(board, acts):
         for x in entries:
             said[id(x)] = a
         if not entries:
-            lost[a["project"], key(a["text"])] = a
+            k = a["project"], key(a["text"])
+            lost[k] = a | {"known": a.get("task") or lost.get(k, {}).get("known")}
     for p in board["projects"]:
         p.setdefault("refused", [])
         moves = [(x, name) for name in ("mine", "theirs", "done", "refused") for x in p[name] if id(x) in said]
@@ -175,9 +186,14 @@ def view(board, acts):
             else:
                 p[a["to"]].insert(0, x | {"date": a["at"][:10], "at": a["at"], "by": "you"})
         for (project, _), a in lost.items():  # still known: Claude must not propose it again
-            if project == p["id"] and a["to"] != "open":
-                p[a["to"]].insert(0, {"what": a["text"], "since": a["source"]["date"] if a["source"] else a["at"][:10], "date": a["at"][:10], "at": a["at"], "by": "you"}
-                                  | ({"from": "?"} if (a["entry"] or "").startswith("w") else {}))
+            if project != p["id"]:
+                continue
+            x = a["known"] or {"what": a["text"], "since": (a["source"] or {"date": a["at"][:10]})["date"]} | (
+                {"from": "?"} if (a["entry"] or "").startswith("w") else {})
+            if a["to"] != "open":
+                p[a["to"]].insert(0, x | {"date": a["at"][:10], "at": a["at"], "by": "you"})
+            elif "task" not in a:  # put back once off the board. Before that, Claude reads it again and adds it itself
+                p["theirs" if "from" in x else "mine"].insert(0, {**x})
         for name in ("done", "refused"):
             p[name].sort(key=lambda x: x.get("at", x["date"]), reverse=True)
     lists = [p["people"] for p in board["projects"]] + [e["people"] for p in board["projects"] for e in p["episodes"]]
@@ -259,7 +275,7 @@ def apply(board, change, text, today, acts=(), until=None):
         p["people"] += [n for n in dict.fromkeys(names) if n and n not in p["people"]]
 
     where = {x["id"]: (p, name, x) for p in board["projects"] for name in (*LISTS, "done", "refused") for x in p.get(name, []) if "id" in x}
-    open_now = {x["id"] for p in view(board, acts)["projects"] for name in ("mine", "theirs") for x in p[name]}
+    open_now = {x.get("id") for p in view(board, acts)["projects"] for name in ("mine", "theirs") for x in p[name]}
     back = {id(x): reopened(a) if a["to"] == "open" else "" for a, entries in about(board, by_time([a for a in acts if a["set"] == "state"])) for x in entries}
     for c in change["closed"]:
         p, name, x = where.get(c["id"], (None, None, None))
@@ -414,6 +430,7 @@ def valid_act(file):
         raise ValueError("too long")
     a = json.loads(file.read_text())
     json.dumps(a, ensure_ascii=False).encode()  # half an emoji cannot be written
+    a.pop("task", None)  # ours, see remember()
     a["at"] = datetime.fromisoformat(a["at"])
     a["at"] = a["at"] if a["at"].tzinfo else a["at"].astimezone()
     datetime.now().astimezone() - a["at"]  # the year 1 cannot be compared
@@ -450,7 +467,7 @@ def take_acts(home, folder, board, erased, places):
             a["at"] = (now + timedelta(microseconds=i + 1)).astimezone(a["at"].tzinfo)
         a["at"] = a["at"].isoformat()
     if new:
-        new = forget(new, board, erased, places)
+        new = forget(acts + remember(board, new), board, erased, places)[len(acts):]  # with the names corrected before
         write_acts(home, new, "a")
         print(f"{len(new)} answers from the app", flush=True)
     for f in files:  # last: after a crash they are read again, and already known
@@ -470,6 +487,7 @@ def forget(acts, board, erased, places):
         start = datetime.strptime(m[1], "%Y-%m-%d_%H-%M-%S") + (int(m[2]) - 1) * PART if m else datetime.min
         spans.append((start, start + PART + timedelta(minutes=1) if m else datetime.max))  # an end can be late
     states = [a for a in acts if a["set"] != "name"]
+    acts = remember(board, acts)  # the task as it is on this board, not as it was once the erased part was read
     kept = {a["id"] for a, entries in about(board, [a for a in states if a["set"] == "state"]) if entries}
     for a in states:
         if a["id"] not in kept and isinstance(q := a.get("source"), dict):
@@ -479,9 +497,13 @@ def forget(acts, board, erased, places):
                     kept.add(a["id"])
             except (KeyError, ValueError):
                 pass
-    if names := [a for a in acts if a["set"] == "name"]:
-        left = words(json.dumps(board, ensure_ascii=False)) + "".join(words(json.dumps(recall(f, ""), ensure_ascii=False)) for f in places.glob("*.json") if f.name not in {f"{Path(n).stem}.json" for n in erased})
-        kept |= {a["id"] for a in names if words(a["from"]) in left}
+    left = words(json.dumps(board, ensure_ascii=False)) + "".join(words(json.dumps(recall(f, ""), ensure_ascii=False)) for f in places.glob("*.json") if f.name not in {f"{Path(n).stem}.json" for n in erased})
+    typed = set()  # the names the person gave to a name still written somewhere: they can be corrected too
+    for a in by_time([a for a in acts if a["set"] == "name"]):
+        if words(a["from"]) in left or words(a["from"]) in typed:
+            kept.add(a["id"])
+            typed.add(words(a["to"] or a["from"]))
+    acts = [a | {"task": a["task"] | {"from": "?"}} if "from" in a.get("task", {}) and words(a["task"]["from"]) not in left else a for a in acts]
     projects = {p["id"] for p in board["projects"]}
     # The id of a project is made of words too. Without it, the act goes by the words of its task.
     out = [a | {"project": a["project"] if a["project"] in projects else "?"} if a["set"] == "state" else a for a in acts]
@@ -618,12 +640,14 @@ def main():
     erased, erased_file = set(), DATA / "erased" / f"{args.owner}.txt"  # written by the transcriber
     if erased_file.exists():
         erased = {f"{Path(n).stem}.json" for n in erased_file.read_text().splitlines()}
+    take = lambda: take_acts(home, public.parent, board, erased, DATA / "transcripts" / args.owner)
+    take()  # before the board goes back: a task decided just now is still on it; undo_erased() then goes over the acts
+    if erased:
         if (old := undo_erased(home, board, seen, erased)) is not None:
             board = old
             print("Erased recordings taken out of the dashboard", flush=True)
 
-    take = lambda: take_acts(home, public.parent, board, erased, DATA / "transcripts" / args.owner)
-    acts = take()
+    acts = read_acts(home)
     if board_file.exists() or acts:
         publish()
 

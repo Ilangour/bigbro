@@ -528,12 +528,13 @@ const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
 function CorrectName({ name, others, rename }) {
   const [typed, setTyped] = useState(null); // null: closed
   const [asking, setAsking] = useState(null); // the known person it would become
+  const start = useRef(name); // in the field when it opens. Fixed while typing: a value sent back at each letter loses some
   const next = (typed ?? '').trim().replace(/\s+/g, ' ');
   const save = () => {
     const known = others.find((n) => sameName(n, next));
-    if (known) { Keyboard.dismiss(); setAsking(known); } else rename(next);
+    if (known) { Keyboard.dismiss(); start.current = next; setAsking(known); } else rename(next);
   };
-  if (typed === null) return <TextButton label="Corriger le nom" onPress={() => setTyped(name)} />;
+  if (typed === null) return <TextButton label="Corriger le nom" onPress={() => { start.current = name; setTyped(name); }} />;
   if (asking) {
     return (
       <View style={s.correct}>
@@ -547,7 +548,7 @@ function CorrectName({ name, others, rename }) {
   }
   return (
     <View style={s.correct}>
-      <TextInput defaultValue={typed} onChangeText={setTyped} style={s.search} autoFocus autoCorrect={false} autoCapitalize="words" maxLength={60} returnKeyType="done"
+      <TextInput defaultValue={start.current} onChangeText={setTyped} style={s.search} autoFocus autoCorrect={false} autoCapitalize="words" maxLength={60} returnKeyType="done"
         onSubmitEditing={() => next && next !== name && save()} cursorColor={C.text} selectionColor={C.line3} accessibilityLabel={`Vrai nom de ${name}`} />
       <View style={s.chips}>
         <Tap on disabled={!next || next === name} onPress={save} style={s.chip} accessibilityState={{ disabled: !next || next === name }}><Text style={[s.chipText, (!next || next === name) && s.off]}>Enregistrer</Text></Tap>

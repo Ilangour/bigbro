@@ -439,4 +439,108 @@ assert sorted(shown()["heard"]) == [f"act{i}" for i in range(1, 8)]  # the app s
 p = shown()["projects"][0]
 assert whats(shown(), "mine") == [] and sorted(whats(shown(), "done")) == ["Acheter une cafetière", "Envoyer le devis à Mia"] and [x["from"] for x in p["theirs"]] == ["Mia"]
 assert {x["what"]: x["id"] for x in p["done"]}["Envoyer le devis à Mia"] != at_first["Envoyer le devis à Mia"]["id"]
+
+# Claude does what prompt.md says: it does not add again what was refused or done. After an erasure these tasks are in the
+# acts only, and can still be put back, with all they held
+def obeys(request, account):
+    change, answer = reader(request, account)
+    shop = json.loads(request.split('">\n', 1)[1].split("\n</dashboard>")[0])[0]
+    known = [x["what"] for l in ("todo", "awaited", "recently_done") for x in shop[l]] + shop["refused"]
+    change["awaited"] = [task("Rappeler", project="shop", who="Mya", since="2026-12-26", due="mardi", due_on="2026-12-29", source=spoken("2026-12-26", "10:01:00") | {"text": "devis"})] if "devis" in request.split("<new_transcript>")[1] else []
+    return change | {l: [t for t in change[l] if t["what"] not in known] for l in ("todo", "awaited")}, answer
+
+
+def put_back(i, l, what, to="open"):
+    """As stateAct() of the app, from the board published."""
+    x = next(x for x in shown()["projects"][0][l] if x["what"] == what)
+    q = x.get("source")
+    send(act(i, f"2026-12-26T11:{i:02}:00", to, what, x.get("id"), q and {k: q[k] for k in ("date", "time")}))
+    run()
+
+
+start()
+dashboard.ask = obeys
+dashboard.save(home / "dashboard.json", {"updated": "", "projects": [raw["projects"][0] | {"mine": [], "theirs": [], "done": [], "episodes": [], "people": []}]})
+for stem, hour, who, text in parts:
+    transcript(f"{stem}.json", json.dumps({"started_at": f"2026-12-26T{hour}:00", "audio_seconds": 600, "segments": [{"start": 60, "speaker": who, "text": text}]}))
+run()
+first = {x["what"]: x for l in ("mine", "theirs") for x in shown()["projects"][0][l]}
+put_back(1, "theirs", "Rappeler", "refused")
+put_back(2, "mine", "Envoyer le devis à Mia", "done")
+put_back(3, "mine", "Acheter une cafetière", "done")
+put_back(4, "done", "Acheter une cafetière")  # a tick by mistake
+send(name(5, "2026-12-26T11:05:00", "Mya", "Zoey"))
+(root / "erased/me.txt").write_text(f"{parts[1][0]}.m4a\n")
+(place / f"{parts[1][0]}.json").unlink()
+run()
+assert json.loads((home / "dashboard.json").read_text())["projects"][0]["theirs"] == [] and whats(shown(), "refused") == ["Rappeler"] and whats(shown(), "done") == ["Envoyer le devis à Mia"]
+assert [("id" in x, x["what"]) for x in shown()["projects"][0]["mine"]] == [(True, "Acheter une cafetière")]  # read again, a task like any other
+put_back(6, "refused", "Rappeler")
+put_back(7, "done", "Envoyer le devis à Mia")
+same = lambda x: {k: v for k, v in x.items() if k not in ("id", "from")}
+now_open = {x["what"]: x for l in ("mine", "theirs") for x in shown()["projects"][0][l]}
+assert all(same(now_open[w]) == same(first[w]) for w in ("Rappeler", "Envoyer le devis à Mia", "Acheter une cafetière")) and shown()["projects"][0]["refused"] == []
+send(name(8, "2026-12-26T11:08:00", "Zoey", "Zoelie"))  # a correction corrected, after an erasure
+run()
+assert now_open["Rappeler"]["from"] == "Zoey" and shown()["projects"][0]["theirs"][0]["from"] == "Zoelie"
+put_back(9, "theirs", "Rappeler", "done")
+assert whats(shown(), "theirs") == [] and whats(shown(), "done") == ["Rappeler"]
+transcript("later.json", json.dumps(good))  # Claude is shown a task that has no id
+run()
+assert "later.json" in seen_now()
+(root / "erased/me.txt").write_text(f"{parts[1][0]}.m4a\n{parts[2][0]}.m4a\n")
+(place / f"{parts[2][0]}.json").unlink()
+run()
+for word in ("devis", "Rappeler", "Mya", "Zoey", "Zoelie", "divorce"):
+    assert word not in log() and word not in public.read_text(), word
+assert whats(shown(), "mine") == ["Acheter une cafetière"] and sorted(shown()["heard"]) == [f"act{i}" for i in range(1, 10)]
+
+# A reader that obeys prompt.md does not write again what was decided: put back after an erasure, the task is there, whole
+def obeys_too(request, account):
+    clock[0] += 5
+    known, new = request.split("<new_transcript>")
+    todo = [task(w, project="shop", since="2026-12-26", due_on="2026-12-30", source=spoken("2026-12-26", at) | {"text": k})
+            for k, (w, at) in tasks.items() if k in new and w not in known]
+    return EMPTY | {"todo": todo}, {}
+
+
+for late in (False, True):  # late: the decision arrives together with the erasure
+    start()
+    for stem, hour, who, text in parts:
+        transcript(f"{stem}.json", json.dumps({"started_at": f"2026-12-26T{hour}:00", "audio_seconds": 600, "segments": [{"start": 60, "speaker": who, "text": text}]}))
+    dashboard.save(home / "dashboard.json", {"updated": "", "projects": [raw["projects"][0] | {"mine": [], "theirs": [], "done": [], "episodes": [], "people": []}]})
+    dashboard.ask = obeys_too
+    run()
+    at_first = {x["what"]: x for x in shown()["projects"][0]["mine"]}
+    send(decide(1, "Envoyer le devis à Mia", "refused"), decide(2, "Parler du divorce", "refused"))
+    if not late:
+        run()
+    (root / "erased/me.txt").write_text(f"{parts[1][0]}.m4a\n")
+    (place / f"{parts[1][0]}.json").unlink()
+    run()
+    x, = shown()["projects"][0]["refused"]
+    assert x["what"] == "Envoyer le devis à Mia" and x["due_on"] == "2026-12-30" and x["source"]["text"] == "devis"
+    assert "divorce" not in log() + public.read_text() + (home / "dashboard.json").read_text()
+    send(act(3, "2026-12-26T11:30:00", "open", x["what"], x.get("id"), {k: x["source"][k] for k in ("date", "time")}))
+    run()
+    x = {x["what"]: x for x in shown()["projects"][0]["mine"]}["Envoyer le devis à Mia"]
+    assert x["due_on"] == "2026-12-30" and whats(shown(), "refused") == [] and "act3" in log()
+
+# Decided on a task that no board holds any more, then put back: open again
+gone = {"date": "2026-12-26", "time": "09:00"}
+v = dashboard.view(raw, [act(1, "2026-12-26T10:00:00", "refused", "Inconnue ici", "t99", gone), act(2, "2026-12-26T11:00:00", "open", "Inconnue ici", None, gone)])
+assert "Inconnue ici" in whats(v, "mine") and "Inconnue ici" not in whats(v, "refused")
+v = dashboard.view(raw, [act(1, "2026-12-26T10:00:00", "refused", "Attendue ici", "w99", gone)])
+assert [x["from"] for x in v["projects"][0]["refused"] if x["what"] == "Attendue ici"] == ["?"]  # still an awaited item
+
+# After any erasure, a name the person typed can be corrected again, and separated; one that nothing left contains goes
+start()
+dashboard.save(home / "dashboard.json", {"updated": "", "projects": [raw["projects"][0] | {"people": ["Mya"], "mine": [], "theirs": [], "done": [], "episodes": []}]})
+(root / "erased/me.txt").write_text("2026-11-02_09-00-00 1.m4a\n")
+for i, (a, b, now) in enumerate([("Mya", "Mai", "Mai"), ("Mai", "Mia", "Mia"), ("Mia", "Mia Roche", "Mia Roche"), ("Zelda", "Zoé", "Mia Roche"), ("Zoé", "Zora", "Mia Roche"), ("Mia", None, "Mia")]):
+    send(name(i, f"2026-12-26T11:0{i}:00", a, b))
+    run()
+    assert shown()["projects"][0]["people"] == [now], (a, b)
+    assert shown()["names"] == {"Mya": now}, (a, b)  # not "Mai": it was typed, never heard
+assert not any(w in log() for w in ("Zelda", "Zoé", "Zora"))
 print("OK")
