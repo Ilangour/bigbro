@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt, looksLikeKey, accountId, accountName, deletedOn, partsToErase } from './logic.js';
+import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt, looksLikeKey, accountId, accountName, deletedOn, partsToErase, daysTo, dueLabel, agenda, snapshot, news } from './logic.js';
 
 test('names match what the transcriber parses', () => {
   const prefix = recordingPrefix(new Date(2026, 11, 2, 9, 5, 7));
@@ -120,4 +120,41 @@ test('erase the last 15 minutes: every part that holds some of them', () => {
   assert.deepEqual(partsToErase(parts, 34 * m), { names: ['2', '3'], from: 15 * m });
   assert.deepEqual(partsToErase(parts, 45 * m), { names: ['3'], from: 30 * m }); // part 2 ended exactly 15 min ago
   assert.deepEqual(partsToErase(parts, 60 * m), { names: [], from: null });
+});
+
+const project = (id, more) => ({ id, name: id, health: 'on', mine: [], theirs: [], decisions: [], ...more });
+const due = (what, due_on) => ({ what, since: '2026-12-01', due_on });
+const titles = (tasks, now) => agenda([project('a', { mine: tasks })], () => true, now).map((s) => [s.title, s.items.map((i) => i.t.what)]);
+
+test('due dates in words, around midnight and the new year', () => {
+  const now = new Date(2026, 11, 30, 23, 59);
+  assert.deepEqual(['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-05'].map((d) => dueLabel(d, now)),
+    ['En retard de 2 jours', 'En retard de 1 jour', 'Aujourd’hui', 'Demain', 'Mardi 5 janv.']);
+  assert.equal(dueLabel('2026-12-31', new Date(2026, 11, 31, 0, 0)), 'Aujourd’hui');
+  assert.equal(daysTo('2027-03-29', new Date(2027, 2, 27, 23)), 2); // the clocks change in between
+  assert.deepEqual(['2026-02-31', 'mardi', '', null, undefined].map((d) => daysTo(d, now)), [null, null, null, null, null]);
+});
+
+test('agenda: by urgency, and no task is lost', () => {
+  const tasks = [due('monday', '2027-01-04'), due('sunday', '2027-01-03'), { what: 'old', since: '2026-12-01', due: 'mardi' }, due('friday', '2027-01-01'), due('late', '2026-12-30'), due('later', '2026-12-20'), due('today', '2026-12-31'), due('bad', '2026-02-31')];
+  assert.deepEqual(titles(tasks, new Date(2026, 11, 31, 8)), [ // a Thursday
+    ['En retard', ['later', 'late']], ['Aujourd’hui', ['today']], ['Cette semaine', ['friday', 'sunday']], ['Plus tard', ['monday']], ['Sans date', ['old', 'bad']]]);
+  assert.deepEqual(titles([due('sunday', '2027-01-03'), due('monday', '2027-01-04')], new Date(2027, 0, 3, 23, 59)), [['Aujourd’hui', ['sunday']], ['Plus tard', ['monday']]]);
+  assert.deepEqual(titles([due('sunday', '2027-01-03'), due('monday', '2027-01-04'), due('next', '2027-01-10')], new Date(2027, 0, 4)),
+    [['En retard', ['sunday']], ['Aujourd’hui', ['monday']], ['Cette semaine', ['next']]]);
+  assert.deepEqual(agenda([project('a', { mine: tasks })], () => false), []);
+});
+
+test('news: only what was not there at the last "Tout est vu"', () => {
+  const board = (...projects) => ({ projects });
+  const before = board(project('a', { mine: [{ what: 'x' }], theirs: [{ from: 'Zoé', what: 'y' }], decisions: [{ text: 'z', lean: true }] }), project('b'));
+  assert.deepEqual(news(before, null), []); // first launch
+  const seen = JSON.parse(JSON.stringify(snapshot(before)));
+  assert.deepEqual(news(before, seen), []);
+  assert.deepEqual(news(board(project('b')), seen), []); // gone is not news
+  const same = board(project('a', { mine: [{ id: 't1', what: 'x' }], theirs: [{ id: 'w2', from: 'Zoé', what: 'y' }], decisions: [{ id: 'd3', text: 'z' }] }));
+  assert.deepEqual(news(same, seen).map((n) => n.kind), ['Décision']); // ids that arrive later are not news, a settled decision is
+  const after = board(project('a', { mine: [{ what: 'x' }, { what: 'new' }], theirs: [{ from: 'Max', what: 'new' }] }), project('b', { health: 'off', blocker: 'Stuck' }));
+  assert.deepEqual(news(after, seen).map((n) => [n.p.id, n.kind, n.text]), [['b', 'Bloqué', 'Stuck'], ['a', 'À faire', 'new'], ['a', 'Attendu de Max', 'new']]);
+  assert.deepEqual(news(after, snapshot(after)), []);
 });
