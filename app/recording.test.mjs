@@ -95,7 +95,7 @@ function phone(t, OS = 'ios') {
     runningFile: (n) => new File('running', n),
     rec: ref(null), pairingRef: ref({}), recent: ref([]), partStartedMs: ref(0), endExpected: ref(false), endsAt: ref(0),
     offSeen: ref(false), checking: ref(false), onStatus: ref(null), chain: ref(Promise.resolve()),
-    refresh() {}, upload() {}, setNotice: (n) => S.notices.push(n), shown: { sent: [] }, show() {},
+    refresh() {}, upload() {}, setNotice: (n) => S.notices.push(n), shown: { sent: [] }, show() {}, keepFirst() {},
     requestRecordingPermissionsAsync: () => (S.dead ? new Promise(() => {}) : Promise.resolve({ granted: true })), requestNotificationPermissionsAsync: async () => { S.asked++; },
     setAudioModeAsync: async (m) => { S.mode = m.interruptionMode; },
   };

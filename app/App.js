@@ -7,12 +7,14 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import { adopt, dropSharedCopies, eraseDir, partsIn, queueDir, recover, runningFile } from './account';
+import { accountDir, adopt, dropSharedCopies, eraseDir, partsIn, queueDir, recover, runningFile } from './account';
 import {
   accountId, accountName, basicAuth, msUntilPartEnd, parsePairing, PART_S, partName, partsToErase, recordingPrefix, sendAll, uploadUrl,
 } from './logic';
 import { clockMoved, cutAt, decide, hhmm, nearlyFull, resumedText } from './recording';
+import { firstText, follows } from './firstday';
 import Dashboard, { useDashboard } from './Dashboard';
+import { ask } from './Days';
 import Guide from './Guide';
 import Ai from './Ai';
 import Profile from './Profile';
@@ -27,6 +29,7 @@ const OPTIONS = {
 };
 const RETRY_MS = 2 * 60 * 1000;
 const WATCH_MS = 5000;
+const FIRST_MS = 15000;
 
 // Finished parts wait in the queue of their account until the PC confirms it has them; a file there = not sent yet.
 const queued = (p) => partsIn(queueDir(p));
@@ -72,8 +75,8 @@ const theRecorder = () => {
   return made;
 };
 
-// What any open screen shows of all this. recording: copy of rec.current.
-let shown = { recording: null, waiting: [], sending: false, sent: [], errors: {}, notice: null, full: false };
+// What any open screen shows of all this. recording: copy of rec.current. first: see firstday.js.
+let shown = { recording: null, waiting: [], sending: false, sent: [], errors: {}, notice: null, full: false, first: null };
 const screens = new Set();
 const onShow = (f) => { screens.add(f); return () => screens.delete(f); };
 const show = (change) => { shown = { ...shown, ...change }; screens.forEach((f) => f()); };
@@ -81,8 +84,38 @@ const setNotice = (notice) => show({ notice });
 const isFull = () => { try { return nearlyFull(Paths.availableDiskSpace); } catch { return false; } };
 const refresh = () => show({ waiting: queued(pairingRef.current), recording: rec.current && { ...rec.current }, full: isFull() });
 
+// Kept in the folder of the account: the first text is followed across launches, and told only once.
+const firstFile = (p) => new File(accountDir(p), 'first-text.json');
+const readFirst = (p) => { try { const f = firstFile(p); return f.exists ? JSON.parse(f.textSync()) : null; } catch { return null; } };
+const keepFirst = (p, first) => { firstFile(p).writeSync(JSON.stringify(first)); show({ first }); };
+
+// Asks the PC what became of the last part sent, until this account has a text.
+function useFirstText(pairing, last) {
+  useEffect(() => { show({ first: pairing && readFirst(pairing) }); }, [pairing]);
+  useEffect(() => {
+    if (!pairing || !follows(readFirst(pairing), last)) return undefined;
+    let current = true, timer = null, looked = false;
+    const look = async () => {
+      if (AppState.currentState !== 'active') return;
+      try {
+        const answer = await ask(pairing, 'days');
+        if (!current) return;
+        let first = firstText(answer, last, readFirst(pairing));
+        // Nothing is read that fast: it is about a trial made in the same minute.
+        if (first.state === 'silent' && !looked) first = { ...first, state: 'writing' };
+        looked = true;
+        keepFirst(pairing, first);
+        if (!follows(first, last)) clearInterval(timer);
+      } catch { /* PC unreachable: at the next look */ }
+    };
+    timer = setInterval(look, FIRST_MS);
+    look();
+    return () => { current = false; clearInterval(timer); };
+  }, [pairing, last]);
+}
+
 export default function App() {
-  const { recording, waiting, sending, sent, errors, notice, full } = useSyncExternalStore(onShow, () => shown);
+  const { recording, waiting, sending, sent, errors, notice, full, first } = useSyncExternalStore(onShow, () => shown);
   const [pairing, setPairing] = useState(pairingRef.current);
   const [scanning, setScanning] = useState(false);
   const [ai, setAi] = useState(false); // "Mon IA" is open
@@ -92,6 +125,8 @@ export default function App() {
   const [tab, setTab] = useState(rec.current ? 'record' : 'projects');
   const [trail, setTrail] = useState([]); // pages opened inside the tab
   const store = useDashboard(pairing);
+  useFirstText(pairing, sent[0] ?? first?.part);
+  useEffect(() => { if (first?.state === 'ready' && tab === 'activity' && trail.some((x) => x.day)) keepFirst(pairing, { state: 'seen' }); }, [first, tab, trail]);
 
   const checking = useRef(false);
 
@@ -246,6 +281,7 @@ export default function App() {
     // Even for a part not sent yet: its upload may be under way.
     if (names.length && pairingRef.current) new File(eraseDir(pairingRef.current), `erase-${Date.now()}.json`).writeSync(JSON.stringify({ names }));
     show({ sent: shown.sent.filter((n) => !names.includes(n)) });
+    if (names.includes(shown.first?.part)) keepFirst(pairingRef.current, null); // nothing to wait for any more
     if (recording) try { await startRecording(); } catch { /* interrupted: at the next check */ }
     refresh();
     setNotice(rec.current && !rec.current.since ? 'Effacé. L’enregistrement continue.' : 'Effacé.');
@@ -396,7 +432,7 @@ export default function App() {
   };
 
   if (scanning) return <Scanner onPaired={onPaired} onCancel={() => setScanning(false)} />;
-  if (guide) return <Guide pairing={pairing} onScan={() => setScanning(true)} onClose={() => setGuide(false)} />;
+  if (guide) return <Guide pairing={pairing} onScan={() => setScanning(true)} onClose={() => setGuide(false)} onStart={() => { setGuide(false); setProfile(false); setTab('record'); setTrail([]); }} />;
 
   if (ai && pairing) return <Ai pairing={pairing} state={store.data?.ai} onClose={() => { setAi(false); store.load(true); }} onSent={() => store.load(true)} />;
   if (profile) return <Profile pairing={pairing} ai={store.data?.ai} onClose={() => setProfile(false)} onPair={() => setGuide(true)} onAi={() => setAi(true)} />;
@@ -432,13 +468,17 @@ export default function App() {
               ? 'BigBro réessaie. Garde l’appli ouverte pour reprendre plus vite.'
               : recording ? `Partie ${recording.part} en cours. ${GO_ON}`
               : "Envoyé à ton PC toutes les 15 minutes, même écran verrouillé."}</Text>
+            {full && <Text style={[s.notice, s.centered]}>Presque plus de place sur ce téléphone.</Text>}
           </View>
-          {full && <Text style={s.notice}>Presque plus de place sur ce téléphone.</Text>}
           {erasable && <Button quiet erase label="Effacer les 15 dernières minutes" onPress={onErasePress} style={s.center} />}
           {notice && <Text style={s.notice}>{notice}</Text>}
 
           <Text style={s.section}>Envois</Text>
           {waiting.length === 0 && <Text style={[s.muted, sent.length > 0 && s.ok]}>{sent.length ? 'Tout est arrivé sur ton PC.' : 'Rien en attente.'}</Text>}
+          <View accessibilityLiveRegion="polite">
+            {!!FIRST[first?.state] && <Text style={s.muted}>{FIRST[first.state]}</Text>}
+            {first?.state === 'ready' && <Button quiet opens label="Ton texte est prêt, lire" onPress={() => { setTab('activity'); setTrail([{ day: first.day }]); }} />}
+          </View>
           {problems.map((x) => <Text key={x} style={s.notice}>{x}</Text>)}
           {waiting.map((n) => (
             <View key={n} style={s.row} accessible>
@@ -474,6 +514,7 @@ const partLabel = (n) => `${n.slice(11, 16).replace('-', ':')}, partie ${n.slice
 
 const TITLES = { projects: 'Projets', todo: 'À faire', record: 'Enregistrer', activity: 'Journées', people: 'Personnes' };
 const GO_ON = Platform.OS === 'android' ? 'Tu peux fermer l’appli, ça continue.' : 'Tu peux verrouiller l’écran, mais ne ferme pas l’appli.';
+const FIRST = { writing: 'Ton PC écrit le texte', silent: 'Aucune parole entendue dans cet essai.' };
 const SENT_SHOWN = 5;
 const PROFILE = require('./assets/icons/profile.png');
 const ICONS = { // idle, active
@@ -554,6 +595,7 @@ const s = StyleSheet.create({
   stopCut: { backgroundColor: C.text },
   hint: { ...T.body, color: C.dim, textAlign: 'center', maxWidth: 300 },
   center: { alignSelf: 'center' },
+  centered: { textAlign: 'center' },
   notice: { ...T.small, color: C.amber },
   section: { ...T.head, color: C.text, marginTop: 24, marginBottom: 4 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },
