@@ -231,6 +231,7 @@ def index_file(path, mtime, name):
 
 
 def indexer():
+    import voices  # imports this module
     unreadable = {}  # name -> mtime already reported unreadable (no repeating the error every 30 s)
     while True:
         try:
@@ -256,6 +257,7 @@ def indexer():
                 with db() as conn:
                     conn.execute("DELETE FROM files WHERE name = ANY(%s)", (gone,))
                 log.info("removed from the index (file gone): %s", ", ".join(gone))
+            voices.prepare({p.parent.name for p in present.values()})  # a search would read a month of transcripts at once
         except Exception:
             log.exception("indexer: error, retrying in %d s", POLL_S)
         time.sleep(POLL_S)
@@ -292,8 +294,13 @@ def search(query: str, since: str | None = None, until: str | None = None,
     Returns passages from most to least relevant: start, end, speakers, text, source file,
     score (closeness of meaning plus a little for shared words, only useful to compare passages
     of one search with each other)."""
+    return find(query, since, until, speaker, limit)
+
+
+def find(query, since=None, until=None, speaker=None, limit=15, also=""):
+    """search(), for the phone app too. also: more words for the word search only, such as a name as it was heard."""
     limit = max(1, min(limit, 50))
-    params = {"q": query, "vec": str(embed([query])[0]), "n": limit * 4, "speaker": speaker or None,
+    params = {"q": f"{also} {query}".strip(), "vec": str(embed([query])[0]), "n": limit * 4, "speaker": speaker or None,
               "since": parse_when(since), "until": parse_when(until, end=True), "owner": owner.get()}
     with db() as conn:
         # Native in pgvector >= 0.8: keeps scanning the index when filters discard neighbours.

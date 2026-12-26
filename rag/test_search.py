@@ -29,7 +29,7 @@ import statistics
 import tempfile
 import time
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -151,8 +151,24 @@ if __name__ == "__main__":
     for q in ("la chaudière rue du 8 mai", "le projet Horizon du 11 novembre", "rendez-vous du 3 janvier",
               "le technicien de la chaudière vient vendredi", "la semaine dernière"):
         answer = ask(q=q)
-        assert answer["passages"] == rag.search(q, limit=30)["passages"] and len(answer["passages"]) == 30, q
+        assert answer["passages"] == app_api.of_the_day(rag.search(q, limit=30)["passages"]) and len(answer["passages"]) == 30, q
         assert answer["period"] is None
     assert ask(q="a") is None
     print("ok phone")
+
+    # "Mya" was corrected into "Mia" on the dashboard: "Mia" finds what was written "Mya". The other searches do not move.
+    index("me", [("mya", datetime(2026, 10, 20, 9), [("alice", "les volets de l'atelier on attend le devis de Mya pour jeudi"), ("SPEAKER_00", "d'accord je la rappelle")]),
+                 ("vitre", datetime(2026, 10, 20, 11), [("alice", "la vitre de l'atelier on attend le devis pour jeudi"), ("SPEAKER_00", "d'accord je le rappelle")])], folder)
+    rag.TRANSCRIPTS = Path(folder) / "transcripts"  # no dashboard there, then one
+    plain_questions = [q for _, q, _ in QUESTIONS][::4]
+    before, unknown = [ask(q=q) for q in plain_questions], ask(q="devis Mia")
+    (Path(folder) / "inbox/me").mkdir(parents=True)
+    (Path(folder) / "inbox/me/dashboard.json").write_text('{"names": {"Mya": "Mia"}}')
+    assert [ask(q=q) for q in plain_questions] == before and all(a["also"] == [] for a in before)
+    rank = lambda answer: next((n for n, p in enumerate(answer["passages"], 1) if p["file"] == "me/mya"), None)
+    corrected = ask(q="devis Mia")
+    ahead = lambda answer: round(*(a - b for a, b in [[next(p["score"] for p in answer["passages"] if p["file"] == f) for f in ("me/mya", "me/vitre")]]), 3)
+    print(f"'devis Mia' finds the line that says Mya: rank {rank(unknown)} -> {rank(corrected)}, ahead of the other estimate by {ahead(unknown)} -> {ahead(corrected)}")
+    assert corrected["also"] == ["Mya"] and rank(corrected) == 1 and ahead(corrected) > ahead(unknown) and "devis de Mya" in corrected["passages"][0]["text"]
+    print("ok names")
     keep()
