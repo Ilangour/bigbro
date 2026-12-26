@@ -79,7 +79,7 @@ def is_day(d):
 
 def words(t):
     """The words alone: no case, accents, punctuation or hesitations."""
-    plain = "".join(c for c in unicodedata.normalize("NFD", t.casefold()) if not unicodedata.combining(c))
+    plain = "".join(c for c in unicodedata.normalize("NFD", t.casefold().replace("œ", "oe")) if not unicodedata.combining(c))
     return " " + "".join(f"{w} " for w in re.findall(r"\d+|[^\W\d_]+", plain) if w not in ("euh", "heu", "hum", "hmm"))
 
 
@@ -199,11 +199,12 @@ def apply(board, change, text, today):
             add(p, "decisions", {"date": d["date"], "text": d["text"].strip(), **({"lean": True} if d["lean"] else {}), **extra(d)}, "text")
 
     for d in change["discussions"]:
-        p = target(d, d["date"])
-        if not p:
-            continue
+        d |= {k: re.sub(r"^(?=\d:)", "0", d[k]) for k in ("start", "end")}  # 9:05
         if not (re.fullmatch(HOUR, d["start"]) and re.fullmatch(HOUR, d["end"])):
             refused.append(f"hours {d['start']} {d['end']}")
+            continue
+        p = target(d, d["date"])
+        if not p:
             continue
         d |= {"start": d["start"][:5], "end": d["end"][:5]}  # Claude often copies the seconds of the transcript
         after = f"{date.fromisoformat(d['date']) + timedelta(days=1)}"  # a discussion can go past midnight
@@ -345,6 +346,14 @@ def save(path, value):
     tmp.replace(path)
 
 
+def recall(path, default):
+    """A small file that is safe to lose: missing or cut (power loss), the default."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("owner")
@@ -407,7 +416,7 @@ def main():
         except Exception:  # cut, still being written, undated: the others go on, this one is tried again next time
             bad.append(f.name)
     skipped = home / "unreadable.json"  # said once, not at every run
-    known = json.loads(skipped.read_text()) if skipped.exists() else []
+    known = recall(skipped, [])
     for name in sorted(set(bad) - set(known)):
         print(f"Unreadable transcript, skipped: {name}", flush=True)
     if sorted(bad) != known:
@@ -417,7 +426,7 @@ def main():
         seen |= set(silent)
         save(seen_file, sorted(seen))
     pending = [x for x in pending if x[2]]
-    failed = json.loads(retry.read_text()) if retry.exists() else {"failures": 0, "until": 0}
+    failed = recall(retry, {"failures": 0, "until": 0})
     if 0 < failed["until"] - now <= WAITS[-1] * 60:  # further away: the clock of the machine was changed
         return
     while pending:

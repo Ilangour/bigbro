@@ -82,14 +82,14 @@ PERIOD = re.compile(rf"""
     (?P<since>\bdepuis[ ])? (?:\b(?:(?:au|en|le|a[ ]la|la)[ ])?(?:debut|milieu|fin)[ ](?=d[eu][ ]))?
     (?:\b(?:de|dans|pendant|durant|au[ ]cours[ ]de)[ ]|\bd')?
     (?: \b(?P<today>aujourd'?[ ]?hui)\b
-      | (?: \b(?P<eve>avant[- ]hier|hier)\b | \b(?P<weekday>{_W})\b(?:[ ](?:dernier|passe)\b)?(?![ ](?:gras|saint|noir)\b) )
+      | (?: \b(?P<eve>avant[- ]hier|hier)\b | \b(?P<weekday>{_W})\b(?:[ ](?:dernier|passe)\b)?(?![ ](?:gras|saint|noir|en[ ]huit|de[ ]paques)\b) )
         (?:[ ](?:apres[- ])?(?P<part>matin|midi|soir)\b)? (?![ ]\d+\b(?![ ]?h))
       | \bcet?[ ](?:apres[- ])?(?P<now>matin|midi|soir)\b
       | \b(?P<this>cette[ ]semaine|ce[ ]mois(?:[- ]ci)?)\b(?![ ]d(?:e[ ]|'))
       | \b(?:la[ ])?(?P<lastweek>semaine[ ](?:derniere|passee))\b
       | \b(?:(?:le|du)[ ])?(?P<lastmonth>mois[ ](?:dernier|passe))\b
       | \b(?:il[ ])?y[ ]a[ ](?P<n>\d{{1,3}}|{_N})[ ](?P<unit>jours?|semaines?|mois)\b
-        (?![ ](?:de|des|du|entre|pour|qui|a|avant|apres|ouvr\w+)\b|[ ]d')
+        (?![ ](?:de|des|du|entre|par|pour|qui|a|avant|apres|ouvr\w+)\b|[ ]d')
       | (?: (?:\b(?:le|du)[ ])?(?:\b(?:{_W})[ ])?\b(?P<day>\d{{1,2}}|1er|premier)[ ]
           | \b(?:en[ ]|au[ ]|a[ ]la[ ])?(?P<third>debut|mi|fin)[- ]
           | \b(?:en[ ]|au[ ]mois[ ](?:de[ ]|d'))
@@ -99,11 +99,11 @@ PERIOD = re.compile(rf"""
 # Just before the expression: it is a deadline, a bound, a habit or a comparison, not when it was said.
 NOT_BEFORE = re.compile(r"(?:\b(?:jusqu'(?:a|au|en)|avant|apres|pour|d'ici|a|au|aux|a partir(?: d[eu])?|entre|sauf|des|vers|chaque)"
                         r"|\d[ ]?(?:-|,|et|ou))[ ](?:le[ ]|la[ ])?$")
-# "rue du 8 mai", "place du 11 novembre": an address, not a day.
+# "rue du 8 mai", "place du 11 novembre": an address, not a day. "La semaine du 14 décembre": not one day.
 PLACE = re.compile(r"\b(?:rue|avenue|av\.?|boulevard|bd|bld|place|square|quai|allees?|impasse|chemin|route|pont|"
-                   r"esplanade|faubourg|rond[- ]point|cite|residence|station|metro|arret|ecole|college|lycee|stade|salle)[ ](?:du[ ])?$")
+                   r"esplanade|faubourg|rond[- ]point|cite|residence|station|metro|arret|ecole|college|lycee|stade|salle|semaine)[ ](?:du[ ])?$")
 HABIT = re.compile(r"\b(?:les?|du|un|ce|par|tous les)[ ]$")
-OTHER_TIME = re.compile(r"\bprochaine?s?\b|\bannees?\b|\ban (?:dernier|passe)\b|\"")
+OTHER_TIME = re.compile(r"\bprochaine?s?\b|\bdemain\b|\bannees?\b|\ban (?:dernier|passe)\b|\"")
 # "qu'est-ce qu'on a dit hier ?": nothing is left to search for.
 EMPTY_WORDS = set("a ai as avons ont on j je tu il elle nous vous m me l le la les de du des d c ce s se est etait qu que quoi "
                   "qui dit dite dis dire parle parler raconte fait faire passe y en et ou quand comment tout".split())

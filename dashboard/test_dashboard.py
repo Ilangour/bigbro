@@ -111,6 +111,7 @@ assert said(heard, "2026-12-24", "09:12:00", "on verra demain") is None
 assert said(heard, "2026-12-24", "09:12:00", "le devis... promis") == "2026-12-24" and said(heard, "2026-12-24", "09:12:00", "le devis promis") is None
 assert said(heard, "2026-12-23", "00:01:00", "ne livre pas lundi, c’est trop tôt") == "2026-12-24"  # the real day, after midnight
 assert said(heard, "2026-12-24", "00:01:00", "on livre lundi") is None  # the "not" cannot disappear
+assert dashboard.words("Un œuf") == dashboard.words("un oeuf")
 assert said(heard, "2026-12-24", "09:12:00", "...") is None and said(heard, "2026-12-24", "09:13:00", "D'accord") is None
 b = board()
 q = lambda t, text: {"time": t, "who": "Mia", "text": text}
@@ -122,6 +123,11 @@ b = board()
 r = apply(b, EMPTY | {"discussions": [talk(date="2026-12-23", start="23:55:10", end="00:01:04", excerpt=[q("00:01:00", "c'est trop tôt")]), talk(start="25:99", end="26:00")]}, heard, TODAY)
 e = b["projects"][0]["episodes"][0]
 assert (e["start"], e["end"], len(e["excerpt"])) == ("23:55", "00:01", 1) and r == ["hours 25:99 26:00"] and len(b["projects"][0]["episodes"]) == 2
+
+b = board()
+assert apply(b, EMPTY | {"discussions": [talk(start="9:05", end="9:10")]}, "", TODAY) == [] and any(e["start"] == "09:05" for e in b["projects"][0]["episodes"])
+b = {"updated": "", "projects": []}
+assert len(apply(b, EMPTY | {"discussions": [talk(project="autre", start="9h")]}, "", TODAY)) == 1 and not b["projects"]  # refused: no empty project
 
 # "autre" on a new dashboard: created with its first entry, so none is lost
 b = {"updated": "", "projects": []}
@@ -224,4 +230,7 @@ assert attempts(10) == [0] and not (home / "retry.json").exists() and "next.json
 works = False
 transcript("last.json", json.dumps(good))
 assert attempts(10) == [0, 2]
+for name in ("retry.json", "unreadable.json"):  # cut by a power loss: as if absent
+    (home / name).write_text("")
+assert attempts(2) == [0]
 print("OK")

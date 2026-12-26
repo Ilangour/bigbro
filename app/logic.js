@@ -109,7 +109,7 @@ export const shortDate = (iso) => { const [, m, d] = iso.split('-').map(Number);
 export function dayLabel(iso, now = new Date()) {
   const [y, m, d] = iso.split('-').map(Number);
   const ago = Math.round((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(y, m - 1, d)) / 864e5);
-  if (ago === 0) return "Aujourd'hui";
+  if (ago === 0) return 'Aujourd’hui';
   if (ago === 1) return 'Hier';
   return `${DAYS[new Date(y, m - 1, d).getDay()]} ${shortDate(iso)}`;
 }

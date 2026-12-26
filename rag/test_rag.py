@@ -134,7 +134,8 @@ for q in ["la planète mars", "qui passe le mardi", "tous les mardis", "le ména
           "par rapport à la semaine dernière", "le budget pour octobre", 'le film "hier soir"', "les factures d'octobre",
           "le soir après le travail", "un matin", "il y a 9999 mois", "il y a une semaine de congé",
           "la chaudière rue du 8 mai", "place du 11 novembre", "station 4 septembre", "av. du 8 mai", "avenue du 8 mai 1945",
-          "rue du 8-mai-1945", "place du 1er mai",
+          "rue du 8-mai-1945", "place du 1er mai", "dans la semaine du 14 décembre", "Marc arrive demain ou vendredi",
+          "il y a deux jours par semaine", "mardi en huit", "dimanche de Pâques",
           "8 mai 1945", "mardi 8 mai 1945", "8 mai 45", "en octobre 1998", "fin mai 1945"]:
     assert find_period(q, FRIDAY) == (q, None), (q, find_period(q, FRIDAY))
 

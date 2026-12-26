@@ -266,7 +266,8 @@ function Morning({ data, seen, markSeen, ticks, open }) {
   const today = due.slice(0, 3), others = due.length - today.length;
   const above = new Set(today.map(({ t }) => t));
   const fresh = news(data, seen).filter(({ p, x }) => !above.has(x) && !(p.mine.includes(x) && ticks.done[taskKey(p, x)]));
-  const room = all ? fresh.length : Math.min(5, 6 - today.length); // both blocks fit on one screen
+  const few = Math.min(5, 6 - today.length); // both blocks fit on one screen
+  const room = all || fresh.length === few + 1 ? fresh.length : few; // a link instead of a single line saves nothing
   return (
     <>
       {today.length > 0 && <Heading>Pour aujourd’hui</Heading>}

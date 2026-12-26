@@ -60,9 +60,9 @@ export function SearchBox({ query, setQuery, label }) {
 // the PC stops answering.
 export function Results({ pairing, query, open }) {
   const [state, setState] = useState({ loading: true });
-  const [everywhere, setEverywhere] = useState(null); // the query whose period was taken off
+  const [everywhere, setEverywhere] = useState(null); // { q }: the query whose period was taken off; a new object tries again
   const q = query.trim();
-  const off = everywhere === q;
+  const off = everywhere?.q === q;
   useEffect(() => {
     let current = true;
     setState((x) => ({ ...x, loading: true }));
@@ -75,7 +75,7 @@ export function Results({ pairing, query, open }) {
       }
     }, off ? 0 : 500);
     return () => { current = false; clearTimeout(timer); };
-  }, [q, off, pairing]);
+  }, [q, off, off && everywhere, pairing]);
 
   const { data, error, loading } = state;
   const moments = useMemo(() => {
@@ -93,7 +93,7 @@ export function Results({ pairing, query, open }) {
       {period && (
         <View style={s.chip}>
           <Text style={s.chipText}>{period.label}</Text>
-          <Pressable onPress={() => setEverywhere(q)} style={s.chipOff} accessibilityRole="button" accessibilityLabel="Chercher sans la date"><Text style={s.chipCross}>✕</Text></Pressable>
+          <Pressable onPress={() => setEverywhere({ q })} style={s.chipOff} accessibilityRole="button" accessibilityLabel="Chercher sans la date"><Text style={s.chipCross}>✕</Text></Pressable>
         </View>
       )}
       {data && (
@@ -102,7 +102,7 @@ export function Results({ pairing, query, open }) {
             : !moments.length && !error && (
               <View>
                 <Text style={s.meta}>Rien trouvé pour « {data.period ? data.searched : state.q} »{data.period ? `, ${data.period.label[0].toLowerCase()}${data.period.label.slice(1).replace(/\.$/, '')}` : ''}.</Text>
-                {period && <Pressable onPress={() => setEverywhere(q)} style={s.action} accessibilityRole="button"><Text style={s.link}>Chercher sans la date</Text></Pressable>}
+                {period && <Pressable onPress={() => setEverywhere({ q })} style={s.action} accessibilityRole="button"><Text style={s.link}>Chercher sans la date</Text></Pressable>}
               </View>
             )}
           {moments.map(({ m, line, parts }) => (

@@ -286,4 +286,7 @@ with tempfile.TemporaryDirectory() as d:
     r = subprocess.run([sys.executable, "-c", KILLED, str(out)], env={**os.environ, "PYTHONPATH": str(Path(__file__).parent)})
     assert r.returncode == 137 and not out.exists() and not list(Path(d).glob("*.json"))
     T.write(Path(d) / ("a" * 250 + ".json"), "x")  # as long as a name can be
+    out.write_bytes(b'{"text":"\xc3')  # cut in the middle of an accent by an older version
+    T.write(out, "é")
+    assert out.read_text() == "é"
 print("ok write")

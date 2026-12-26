@@ -58,7 +58,7 @@ test('sendAll: retries later on network errors, stops on refused login', async (
 
 test('dashboard: dates, search, timeline and people', () => {
   const now = new Date(2026, 11, 24, 8);
-  assert.equal(dayLabel('2026-12-24', now), "Aujourd'hui");
+  assert.equal(dayLabel('2026-12-24', now), 'Aujourd’hui');
   assert.equal(dayLabel('2026-12-23', now), 'Hier');
   assert.equal(dayLabel('2026-12-08', now), 'Mardi 8 déc.');
   const ep = (date, start, people) => ({ date, start, people, title: 'Étude' });

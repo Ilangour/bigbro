@@ -23,6 +23,8 @@ jobs:
       - name: Dashboard (applying Claude's changes)
         working-directory: dashboard
         run: python test_dashboard.py
+      - name: Health check (alerts)
+        run: infra/compose/test_check.sh
       - name: App (part names, pairing, upload decisions)
         working-directory: app
         run: node --test

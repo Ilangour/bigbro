@@ -304,7 +304,7 @@ def upload_folder(owner):
 
 def write(path, text):
     """Only if it changed, and never half-written, even if the power goes."""
-    if path.exists() and path.read_text() == text:
+    if path.exists() and path.read_bytes() == text.encode():  # bytes: the old file may be cut in the middle of an accent
         return
     tmp = path.with_name("write.tmp")  # not longer than the name itself, which may be at the limit
     try:

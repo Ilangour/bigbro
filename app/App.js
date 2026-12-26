@@ -99,8 +99,8 @@ export default function App() {
       const r = await sendAll(names, async (name) => (await new File(queue, name).upload(uploadUrl(p.url, name), {
         httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'audio/mp4',
         // iOS delays 'background' transfers started while the screen is locked (Wi-Fi, charger…). While
-        // recording, the app is awake: send now. After Stop, let the system finish without the app.
-        sessionType: rec.current ? 'foreground' : 'background',
+        // recording, the app is awake: send now. After Stop or a cut, let the system finish without the app.
+        sessionType: rec.current && !rec.current.since ? 'foreground' : 'background',
       })).status);
       r.sent.map((name) => new File(queue, name)).forEach((f) => f.exists && f.delete()); // may have been erased meanwhile
       if (pairingRef.current !== p) return; // the account changed meanwhile: this is not its list
@@ -117,6 +117,7 @@ export default function App() {
 
   // When the current part began, and now.
   const partNow = () => ({ startMs: rec.current.startMs + (rec.current.part - 1) * PART_S * 1000, endMs: Date.now() });
+  const justStarted = () => Math.abs(Date.now() - partStartedMs.current) < 3000; // abs: the clock may be set back
   const mine = () => recent.current.filter((x) => x.account === accountKey(pairingRef.current));
 
   // Puts the finished part in the queue. Once moved it is not there any more: never saved twice.
@@ -180,7 +181,7 @@ export default function App() {
 
   // A new recording rather than a next part: the times stay right.
   const resume = async () => {
-    if (Date.now() - partStartedMs.current < 3000) return; // it just failed: at the next check
+    if (justStarted()) return; // it just failed: at the next check
     const { since } = rec.current;
     try {
       await startRecording();
@@ -296,7 +297,7 @@ export default function App() {
     checking.current = true;
     serial(async () => {
       const r = rec.current;
-      if (r && !r.since && (!endExpected.current || Date.now() - partStartedMs.current < 3000)) return; // just started, or its end is being dealt with
+      if (r && !r.since && (!endExpected.current || justStarted())) return; // just started, or its end is being dealt with
       const todo = decide({ state: !r ? 'stopped' : r.since ? 'interrupted' : 'recording', status: { isRecording: recorder.isRecording } });
       if (todo === 'retry') await resume();
       if (todo !== 'interrupted') return;
@@ -362,6 +363,8 @@ export default function App() {
   const usePairing = async (p) => {
     if (rec.current && accountId(p) !== (pairingRef.current && accountId(pairingRef.current))) return; // started meanwhile
     const same = pairingRef.current && accountId(p) === accountId(pairingRef.current);
+    // A part that could not reach its queue must not go to the next account.
+    if (!same) try { recover(pairingRef.current); } catch { Alert.alert('Compte inchangé', 'Une partie enregistrée n’a pas pu être rangée. Ferme l’appli, rouvre-la, puis réessaie.'); return; }
     await SecureStore.setItemAsync('pairing', JSON.stringify(p));
     pairingRef.current = p;
     authRefused.current = false;
