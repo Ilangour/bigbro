@@ -26,6 +26,7 @@ MODEL_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
 THREADS = int(os.environ.get("THREADS", "4"))
 WINDOW_S = 60    # maximum duration of a passage
 POLL_S = 30
+WAIT_S = 25      # a question gives up after this, before the phone does (30 s, app/Days.js)
 WORDS_WEIGHT = 0.05  # share of the word search in the score. Chosen on the sets it was measured on (no
                      # separate control set, none is real speech): see test_search.py before changing it.
 MAX_CHARS = 40_000  # cap for transcript(): ~12,000 tokens, under Claude Code's MCP limit
@@ -86,7 +87,7 @@ def upload_gaps(files):
     memos = {}
     for stem, status in files:
         prefix, _, part = stem.partition(" ")
-        if part.isdigit():
+        if part.isdecimal() and len(part) <= 4:
             memos.setdefault(prefix, {})[int(part)] = status
     report = []
     for prefix, parts in sorted(memos.items()):
@@ -97,14 +98,21 @@ def upload_gaps(files):
     return report
 
 
-def scan_uploads(who, data=TRANSCRIPTS.parent):
+def scan_uploads(who):
     """Reads who's data/failed, data/inbox and data/transcripts folders for upload_gaps()
     (the top of the inbox is the default owner's)."""
-    inbox = [p for p in (data / "inbox" / who).glob("*") if p.is_file()]
+    data = TRANSCRIPTS.parent
+
+    def waiting(p):
+        try:
+            return p.is_file() and (p.stem, "waiting" if p.stat().st_size else "empty")
+        except OSError:  # the transcriber has just moved it: read below, in transcripts
+            return None
+    inbox = list((data / "inbox" / who).glob("*"))
     if who == DEFAULT_OWNER:
-        inbox += [p for p in (data / "inbox").glob("*") if p.is_file()]
+        inbox += (data / "inbox").glob("*")
     files = [(p.stem, "failed") for p in (data / "failed" / who).glob("*")]
-    files += [(p.stem, "waiting" if p.stat().st_size else "empty") for p in inbox]
+    files += filter(None, map(waiting, inbox))
     files += [(p.stem, "transcribed") for p in (TRANSCRIPTS / who).glob("*.json")]
     return upload_gaps(files)
 
@@ -148,18 +156,51 @@ def migrate():
 
 
 _model = None
-_model_lock = threading.Lock()  # one computation at a time (indexer and searches share the model)
+_free = threading.Condition()  # one computation at a time, a question before the indexer: a plain lock
+_busy, _asking = False, 0      # is unfair, and made a question wait for several batches
 
 
-def embed(texts):
+def has_bf16(cpuinfo="/proc/cpuinfo"):
+    """bfloat16 is 2.7 times faster on a processor that has it, 2.8 times slower on the others."""
+    try:
+        return "avx512_bf16" in Path(cpuinfo).read_text().split()
+    except OSError:
+        return False
+
+
+def encode(texts):
     global _model
-    with _model_lock:
-        if _model is None:
-            import torch
-            from sentence_transformers import SentenceTransformer
-            torch.set_num_threads(THREADS)
-            _model = SentenceTransformer(MODEL, revision=MODEL_REVISION, device="cpu")
-        return _model.encode(texts, normalize_embeddings=True, batch_size=8, show_progress_bar=False).tolist()
+    import torch
+    if _model is None:
+        from sentence_transformers import SentenceTransformer
+        torch.set_num_threads(THREADS)
+        fast = has_bf16()
+        _model = SentenceTransformer(MODEL, revision=MODEL_REVISION, device="cpu",
+                                     model_kwargs={"dtype": torch.bfloat16} if fast else {})
+        log.info("model loaded in %s", "bf16" if fast else "fp32")
+    vectors = _model.encode(texts, convert_to_tensor=True, batch_size=8, show_progress_bar=False)
+    return torch.nn.functional.normalize(vectors.float(), dim=1).tolist()  # a length measured in bf16 is wrong
+
+
+def embed(texts, question=True):
+    """The vectors of the texts. The indexer (question=False) only gets the model when no question waits."""
+    global _busy, _asking
+    with _free:
+        _asking += question
+        try:
+            # The time limit is for the first start, when the model is being downloaded.
+            if not _free.wait_for(lambda: not _busy and (question or not _asking), WAIT_S if question else None):
+                raise ToolError("The search model is still loading: try again in a minute.")
+        finally:
+            _asking -= question
+            _free.notify_all()  # the indexer may be waiting for this question to leave
+        _busy = True
+    try:
+        return encode(texts)
+    finally:
+        with _free:
+            _busy = False
+            _free.notify_all()
 
 
 # --- Indexing ----------------------------------------------------------------------------
@@ -171,9 +212,8 @@ def index_file(path, mtime, name):
     started_at = datetime.fromisoformat(doc["started_at"])
     segments = [s for s in doc["segments"] if s["text"].strip()]
     passages = build_passages(segments, started_at)
-    vectors = []
-    for i in range(0, len(passages), 8):  # in batches: a search can slip in between two
-        vectors += embed([p["text"] for p in passages[i:i + 8]])
+    # One at a time: a batch is no faster on a CPU, and a question goes in between two.
+    vectors = [embed([p["text"]], question=False)[0] for p in passages]
     with db() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM files WHERE name = %s", (name,))  # cascade: segments, passages
         cur.execute("INSERT INTO files (name, mtime, started_at, audio_seconds) VALUES (%s, %s, %s, %s)",
@@ -194,7 +234,7 @@ def indexer():
     unreadable = {}  # name -> mtime already reported unreadable (no repeating the error every 30 s)
     while True:
         try:
-            embed(["."])  # loads the model (downloaded on first start)
+            embed(["."], question=False)  # loads the model (downloaded on first start)
             with db() as conn:
                 known = dict(conn.execute("SELECT name, mtime FROM files").fetchall())
             present = {f"{p.parent.name}/{p.name}": p for p in TRANSCRIPTS.glob("*/*.json")}

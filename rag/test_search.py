@@ -18,6 +18,8 @@ Measured on 25/12/2026 (120 questions, limit 30), equal-weight RRF then the sum 
   Q  natural           0.770 -> 0.878         67% ->  87%
   all                  0.824 -> 0.886         75% ->  86%
 
+On 26/12/2026, questions in bf16 on an index in fp32 (an existing install): 0.888, 86%.
+
 It wants an empty database and stops if it finds an index: never point it at the real one."""
 import hashlib
 import json
@@ -50,7 +52,7 @@ if KEPT.exists():
         vectors = dict(zip(kept["keys"].tolist(), kept["vectors"]))
 
 
-def embed(texts):
+def embed(texts, question=True):
     missing = [t for t in dict.fromkeys(texts) if key(t) not in vectors]
     if missing:
         vectors.update(zip(map(key, missing), np.array(compute(missing), "float32")))

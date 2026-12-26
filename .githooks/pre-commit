@@ -9,7 +9,7 @@ docker run --rm -v "$PWD/transcriber:/t:ro" -w /t --entrypoint python compose-tr
 echo "pre-commit: rag"
 docker run --rm -v "$PWD/rag:/t:ro" -w /t --entrypoint python compose-rag test_rag.py
 echo "pre-commit: dashboard"
-(cd dashboard && python3 test_dashboard.py)
+(cd dashboard && python3 test_dashboard.py && python3 test_answer.py)
 echo "pre-commit: check.sh"
 infra/compose/test_check.sh
 echo "pre-commit: app"
