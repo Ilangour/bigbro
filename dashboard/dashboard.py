@@ -61,7 +61,7 @@ SCHEMA = obj(
     todo=many(obj(project=TEXT, what=TEXT, since=TEXT, due=MAYBE, due_on=MAYBE, source=SOURCE)),
     awaited=many(obj(project=TEXT, who=TEXT, named=FLAG, what=TEXT, since=TEXT, due=MAYBE, due_on=MAYBE, source=SOURCE)),
     closed=many(obj(id=TEXT, how={"enum": ["done", "dropped"]})),
-    changed=many(obj(id=TEXT, due=MAYBE, due_on=MAYBE, source=SOURCE)),
+    changed=many(obj(id=TEXT, who=MAYBE, due=MAYBE, due_on=MAYBE, source=SOURCE)),
     decisions=many(obj(project=TEXT, replaces=MAYBE, date=TEXT, text=TEXT, lean=FLAG, source=SOURCE)),
     settled=many(TEXT),
     private={"type": "integer"},
@@ -402,6 +402,11 @@ def apply(board, change, text, today, acts=(), until=None):
         if c["id"] not in open_now or not any(x is y for y in p[name]):  # unknown, closed above, or by the person
             refused.append(f"change {c['id']!r}")
             continue
+        who = (c.get("who") or "").strip() if x.get("from") == "?" else ""
+        if named := who not in ("", "?"):  # someone already named is never replaced
+            x["from"] = who
+            x.pop("role", None)
+            people(p, [who])
         new = extra(c)
         if new.get("source") and x.get("source") and not later(new, "T".join(x["source"][k] for k in ("date", "time"))):
             refused.append(f"change {c['id']!r}, said before")  # a part received late
@@ -410,7 +415,7 @@ def apply(board, change, text, today, acts=(), until=None):
             for k in ("due", "due_on"):  # never an old day next to new words
                 x.pop(k, None)
             x.update(new)
-        else:
+        elif not named:
             refused.append(f"change {c['id']!r}, no date")
     for t in change["todo"]:
         if p := target(t, t["since"]):

@@ -243,7 +243,24 @@ r = apply(b, EMPTY | {"awaited": [task("a", who="Mia", named=True), task("b", wh
 p = b["projects"][0]
 assert r == [] and p["people"] == ["Mia", "Hugo"] and {x["what"]: (x["from"], x.get("role")) for x in p["theirs"][:5]} == {
     "a": ("Mia", None), "b": ("Fournisseur de pneus", True), "c": ("?", True), "d": ("?", True), "e": ("Hugo", None)}
-p["people"].append("?")  # written by an older version
+# Then the answer tells who: with or without a date, which stays as it was. A named person, a role, a task to do: never
+e, d, room, role, mia = p["theirs"][:5]
+now = "## 2026-12-24, 09:00 to 09:15\n[09:12:00] Mia : le devis part"
+room |= {"due": "mardi", "due_on": "2026-12-29", "source": src("le devis part")}
+known = lambda i, who, **k: apply(b, EMPTY | {"changed": [move(i, who=who, **k)]}, now, TODAY)
+assert room["what"] == "c" and [known(room["id"], who) for who in (None, " ", "?")] == [[f"change {room['id']!r}, no date"]] * 3 and room["from"] == "?"
+assert known(room["id"], " Inès ") == [] and p["people"] == ["Mia", "Hugo", "Inès"]
+assert room == {"from": "Inès", "what": "c", "since": TODAY, "id": room["id"], "due": "mardi", "due_on": "2026-12-29", "source": src("le devis part")}
+for i in (room["id"], role["id"], mia["id"], p["mine"][0]["id"]):
+    assert known(i, "Zoé") == [f"change {i!r}, no date"] and "Zoé" not in json.dumps(p, ensure_ascii=False)
+for x, name_after in ((d, "Léa"), (mia, "Mia")):
+    assert known(x["id"], "Léa", due_on="2026-12-30") == [] and (x["from"], x["due_on"]) == (name_after, "2026-12-30")
+# What the person decided on that task while nobody was known still holds, and a task they closed is left alone
+b["projects"][0]["theirs"].append(asked_one := {"from": "?", "role": True, "what": "Réserver la salle", "since": TODAY, "id": "w70"})
+gone = {"id": "act1", "at": f"{TODAY}T10:00:00+01:00", "set": "state", "project": "stock", "entry": "w70", "text": "Réserver la salle", "source": None, "to": "refused"}
+assert apply(b, EMPTY | {"changed": [move("w70", who="Zoé")]}, now, TODAY, [gone]) == ["change 'w70'"] and asked_one["from"] == "?"
+assert known("w70", "Inès") == [] and view(b, [gone])["projects"][0]["refused"][0]["from"] == "Inès" and "Réserver la salle" not in str(view(b, [gone])["projects"][0]["theirs"])
+p["people"][:] = ["Mia", "Hugo", "?"]  # "?" written by an older version
 assert dashboard.view(b, [])["projects"][0]["people"] == ["Mia", "Hugo"]
 
 # Whole runs, with a stub instead of Claude
