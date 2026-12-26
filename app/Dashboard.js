@@ -324,7 +324,7 @@ function Correct({ t, p, save, onClose }) {
       </View>
       <View style={s.otherDay}>
         <Text style={s.meta}>Autre date</Text>
-        <TextInput ref={field} defaultValue={start.other} onChangeText={setOther} placeholder="12/01" placeholderTextColor={C.dim} style={[s.search, s.dayField]} keyboardType="numbers-and-punctuation" maxLength={10}
+        <TextInput ref={field} defaultValue={start.other} onChangeText={setOther} placeholder="ex. 12/01" placeholderTextColor={C.dim} style={[s.search, s.dayField]} keyboardType="numbers-and-punctuation" maxLength={10}
           autoCorrect={false} returnKeyType="done" cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Autre date, le jour puis le mois" />
         <Text style={[s.meta, s.shrink, wrong && s.wrong]} accessibilityLiveRegion="polite">{due && other.trim() ? dueLabel(due) : wrong && other.trim().length > 4 ? 'Cette date n’existe pas.' : ''}</Text>
       </View>
@@ -739,8 +739,8 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
           <>
             {tab === 'projects' && (
               <>
-                <TextInput value={query} onChangeText={setQuery} placeholder="Chercher un projet, une personne, un mot"
-                  placeholderTextColor={C.dim} style={s.search} clearButtonMode="while-editing" autoCorrect={false} cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Chercher" />
+                {data.projects.length > 0 && <TextInput value={query} onChangeText={setQuery} placeholder="Chercher un projet, une personne, un mot"
+                  placeholderTextColor={C.dim} style={s.search} clearButtonMode="while-editing" autoCorrect={false} cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Chercher" />}
                 {!query.trim() && <Morning data={data} seen={seen} markSeen={markSeen} ticks={ticks} open={open} />}
                 <Projects data={data} ticks={ticks} query={query} open={open} />
                 {!!data.updated && <Text style={s.updated}>À jour des discussions du {shortDate(data.updated.slice(0, 10))}, {data.updated.slice(11, 16)}</Text>}
@@ -832,7 +832,7 @@ const s = StyleSheet.create({
   chipOn: { backgroundColor: C.line3 },
   chipTextOn: { color: C.text, fontWeight: '600' },
   otherDay: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
-  dayField: { minWidth: 96 },
+  dayField: { minWidth: 112 },
   wrong: { color: C.amber },
   save: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 20, borderRadius: 12, backgroundColor: C.text },
   saveOff: { backgroundColor: C.raised },
