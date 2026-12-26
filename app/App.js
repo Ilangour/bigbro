@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import {
-  AudioQuality, IOSOutputFormat, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder,
+  AudioQuality, IOSOutputFormat, requestNotificationPermissionsAsync, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder,
 } from 'expo-audio';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import { adopt, dropSharedCopies, eraseDir, partsIn, queueDir } from './account';
+import { adopt, dropSharedCopies, eraseDir, partsIn, queueDir, recover, runningFile } from './account';
 import {
   accountId, accountName, basicAuth, msUntilPartEnd, parsePairing, PART_S, partName, partsToErase, recordingPrefix, sendAll, uploadUrl,
 } from './logic';
+import { cutAt, decide, hhmm, resumedText } from './recording';
 import Dashboard, { useDashboard } from './Dashboard';
 import Guide from './Guide';
 import Ai from './Ai';
@@ -34,6 +35,9 @@ const accountKey = (p) => (p ? accountId(p) : null);
 // Once per phone: the person was told to warn the people around them.
 const WARNED = new File(Paths.document, 'warned.txt');
 
+// Once per phone: Android was asked to show its reminder while recording.
+const NOTIFIED = new File(Paths.document, 'notification-asked.txt');
+
 const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 
 export default function App() {
@@ -45,7 +49,7 @@ export default function App() {
   const [ai, setAi] = useState(false); // "Mon IA" is open
   const [profile, setProfile] = useState(false);
   const [guide, setGuide] = useState(false); // first launch, or "Relier un PC"
-  const [recording, setRecording] = useState(null); // { prefix, startMs, part }
+  const [recording, setRecording] = useState(null); // copy of rec.current
   const [waiting, setWaiting] = useState([]);
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState([]);
@@ -57,6 +61,8 @@ export default function App() {
   const store = useDashboard(pairing);
 
   // Refs: read by callbacks, which would otherwise see the state of when they were created.
+  // null: stopped. { prefix, startMs, part, queue, account }: recording. { since }: interrupted, the microphone
+  // is off but the person did not stop: it is started again as soon as possible.
   const rec = useRef(null);
   const pairingRef = useRef(null);
   const authRefused = useRef(false);
@@ -65,6 +71,9 @@ export default function App() {
   const recent = useRef([]); // parts finished lately, for eraseRecent: { name, queue, account, startMs, endMs }
   const partStartedMs = useRef(0);
   const endExpected = useRef(false); // the recorder stops itself at the end of each part
+  const endsAt = useRef(0); // when, on a clock that never jumps (performance.now)
+  const offSeen = useRef(false); // the last check found the microphone off
+  const checking = useRef(false);
   const chain = useRef(Promise.resolve()); // recorder operations, one at a time
 
   const serial = (fn) => (chain.current = chain.current.then(fn, fn));
@@ -110,55 +119,93 @@ export default function App() {
   const partNow = () => ({ startMs: rec.current.startMs + (rec.current.part - 1) * PART_S * 1000, endMs: Date.now() });
   const mine = () => recent.current.filter((x) => x.account === accountKey(pairingRef.current));
 
-  // Puts the finished part in the queue.
-  const savePart = async (uri) => {
-    const r = rec.current;
-    const f = uri && new File(uri);
-    if (!r || !f?.exists || !f.size) return;
-    const name = partName(r.prefix, r.part);
-    await f.move(new File(r.queue, name));
-    recent.current = [...recent.current, { ...partNow(), name, queue: r.queue, account: r.account }].slice(-10);
+  // Puts the finished part in the queue. Once moved it is not there any more: never saved twice.
+  const savePart = async (endMs = Date.now()) => {
+    const r = rec.current, name = partName(r.prefix, r.part);
+    try {
+      const f = runningFile(name);
+      if (!f.exists || !f.size) return;
+      recent.current = [...recent.current, { startMs: partNow().startMs, endMs, name, queue: r.queue, account: r.account }].slice(-10);
+      await f.move(new File(r.queue, name));
+    } catch { /* stays there: recovered at the next launch */ }
   };
 
   // Stops the current part early (Arrêter, interruption) and queues it.
-  const finishPart = async () => {
+  const finishPart = async (endMs) => {
     endExpected.current = false;
-    await recorder.stop();
-    await savePart(recorder.uri);
+    try { await recorder.stop(); } catch { /* already stopped */ }
+    await savePart(endMs);
   };
 
   // The end of the part is timed by the recorder itself (forDuration), not by a JS timer: Android
   // pauses JS timers while the app is in the background, so a setTimeout never cut the parts.
+  // The part has its final name and folder from the start: found again if the app is killed (recover).
   const startPart = async () => {
-    await recorder.prepareToRecordAsync();
     const r = rec.current;
-    endExpected.current = true;
-    recorder.record({ forDuration: msUntilPartEnd(r.startMs, r.part, Date.now()) / 1000 });
-    partStartedMs.current = Date.now();
+    try {
+      // The options replace those of the hook, on both systems: all of them are needed.
+      await recorder.prepareToRecordAsync({ ...OPTIONS, directory: 'document', fileName: `${r.prefix} ${r.part}` });
+      const ms = msUntilPartEnd(r.startMs, r.part, Date.now());
+      recorder.record({ forDuration: ms / 1000 });
+      if (!recorder.isRecording) throw new Error('le micro n’est pas disponible'); // iOS refuses without an error
+      endsAt.current = performance.now() + ms;
+      partStartedMs.current = Date.now();
+      endExpected.current = true;
+      offSeen.current = false;
+    } catch (e) {
+      try { await recorder.stop(); } catch { /* not started */ } // else Android refuses to prepare it again
+      const f = runningFile(partName(r.prefix, r.part));
+      if (f.exists) f.delete(); // nothing was recorded in it
+      throw e;
+    }
   };
 
   // New recording = new start time and part 1: the transcriber dates parts from that time.
   const startRecording = async () => {
-    const start = new Date();
+    const start = new Date(), before = rec.current;
     rec.current = { prefix: recordingPrefix(start), startMs: start.getTime(), part: 1, queue: queueDir(pairingRef.current), account: accountKey(pairingRef.current) };
-    await startPart();
+    try { await startPart(); } catch (e) { rec.current = before; throw e; }
     setNotice(null);
     refresh();
+  };
+
+  // The microphone went off (phone call, Siri, another app, error): saves the part, then tries to go on.
+  const interrupt = async () => {
+    const since = cutAt(partStartedMs.current, recorder.getStatus().durationMillis, Date.now());
+    await finishPart(since);
+    rec.current = { since };
+    setNotice(null);
+    await resume();
+  };
+
+  // A new recording rather than a next part: the times stay right.
+  const resume = async () => {
+    if (Date.now() - partStartedMs.current < 3000) return; // it just failed: at the next check
+    const { since } = rec.current;
+    try {
+      await startRecording();
+      setNotice(resumedText(since, Date.now()));
+    } catch { /* still interrupted: at the next check */ }
   };
 
   // Native events still reach JS in the background: the next part starts from here.
   onStatus.current = (st) => {
     if (!st.isFinished || !endExpected.current) return;
+    if (st.url && st.url !== recorder.uri) return; // late news of a part already dealt with
     endExpected.current = false;
+    const r = rec.current;
+    const todo = decide({ state: 'recording', status: st, endsAt: endsAt.current, now: performance.now(), platform: Platform.OS });
     serial(async () => {
-      if (!rec.current) return;
-      await savePart(st.url ?? recorder.uri);
-      rec.current.part += 1;
-      try {
-        await startPart();
-      } catch (e) {
+      if (!r || rec.current !== r) return; // stopped or erased meanwhile
+      if (todo === 'interrupted') await interrupt();
+      else await savePart();
+      if (todo === 'stopped') {
         rec.current = null;
-        setNotice(`Enregistrement arrêté : ${e?.message ?? e}. Rouvre BigBro et relance.`);
+        setNotice('Arrêté depuis la notification.');
+      }
+      if (todo === 'next') {
+        r.part += 1;
+        try { await startPart(); } catch { rec.current = { since: Date.now() }; setNotice(null); }
       }
       refresh();
       upload();
@@ -167,28 +214,28 @@ export default function App() {
 
   // Erases what was just recorded, here and on the PC, and goes on recording if it was.
   const eraseRecent = () => serial(async () => {
-    const recording = !!rec.current;
+    const recording = rec.current && !rec.current.since;
     const { names } = partsToErase(mine(), Date.now());
     if (recording) {
       endExpected.current = false;
       try { await recorder.stop(); } catch { /* already stopped */ }
-      const f = recorder.uri && new File(recorder.uri);
-      if (f?.exists) f.delete();
-      rec.current = null;
+      const f = runningFile(partName(rec.current.prefix, rec.current.part));
+      if (f.exists) f.delete();
+      rec.current = { since: Date.now() };
     }
-    recent.current.filter((x) => names.includes(x.name)).map((x) => new File(x.queue, x.name)).forEach((f) => f.exists && f.delete());
+    recent.current.filter((x) => names.includes(x.name)).flatMap((x) => [new File(x.queue, x.name), runningFile(x.name)]).forEach((f) => f.exists && f.delete());
     recent.current = recent.current.filter((x) => !names.includes(x.name));
     // Even for a part not sent yet: its upload may be under way.
     if (names.length && pairingRef.current) new File(eraseDir(pairingRef.current), `erase-${Date.now()}.json`).writeSync(JSON.stringify({ names }));
     setSent((x) => x.filter((n) => !names.includes(n)));
-    if (recording) await startRecording();
+    if (recording) try { await startRecording(); } catch { /* interrupted: at the next check */ }
     refresh();
-    setNotice(recording ? 'Effacé. L’enregistrement continue.' : 'Effacé.');
+    setNotice(rec.current && !rec.current.since ? 'Effacé. L’enregistrement continue.' : 'Effacé.');
     upload();
   }).catch((e) => { rec.current = null; refresh(); setNotice(`Erreur : ${e?.message ?? e}`); });
 
   const onErasePress = () => {
-    const { from } = partsToErase([...mine(), ...(rec.current ? [partNow()] : [])], Date.now());
+    const { from } = partsToErase([...mine(), ...(rec.current && !rec.current.since ? [partNow()] : [])], Date.now());
     if (from === null) return;
     const at = new Date(from);
     Alert.alert('Effacer les 15 dernières minutes ?',
@@ -203,10 +250,21 @@ export default function App() {
       [{ text: 'Annuler', style: 'cancel' }, { text: 'J’ai compris', onPress: () => { WARNED.writeSync('1'); toggleRecording(); } }]);
   };
 
+  // Android 13 and later show nothing while recording unless the person agrees. A refusal changes nothing else.
+  const askNotification = async () => {
+    if (Platform.OS !== 'android' || Platform.Version < 33 || NOTIFIED.exists) return;
+    await new Promise((done) => Alert.alert('Un rappel pendant l’enregistrement',
+      'Android peut afficher un rappel tant que BigBro enregistre, avec un bouton pour arrêter.',
+      [{ text: 'Continuer', onPress: done }]));
+    try { await requestNotificationPermissionsAsync(); } catch { /* recording works without it */ }
+    NOTIFIED.writeSync('1');
+  };
+
   const toggleRecording = () => serial(async () => {
     if (rec.current) {
-      await finishPart();
+      if (!rec.current.since) await finishPart();
       rec.current = null;
+      setNotice(null);
       refresh();
       upload();
       return;
@@ -216,9 +274,11 @@ export default function App() {
       Alert.alert('Micro refusé', "Autorise le micro pour BigBro dans Réglages pour pouvoir enregistrer.");
       return;
     }
+    await askNotification();
     await setAudioModeAsync({
       allowsRecording: true, allowsBackgroundRecording: true, shouldPlayInBackground: true,
-      playsInSilentMode: true, interruptionMode: 'doNotMix',
+      // iOS lets an app start the microphone again from the background only if it mixes with the others.
+      playsInSilentMode: true, interruptionMode: Platform.OS === 'ios' ? 'mixWithOthers' : 'doNotMix',
     });
     try {
       await startRecording();
@@ -229,44 +289,53 @@ export default function App() {
     }
   }).catch((e) => setNotice(`Erreur : ${e?.message ?? e}`));
 
-  // A phone call (or Siri, another app taking the mic) stops the recorder. The part is saved, then
-  // a new recording is started as soon as the system lets us: the times stay right.
-  const watch = () => serial(async () => {
-    const r = rec.current;
-    if (!r || !endExpected.current || Date.now() - partStartedMs.current < 3000 || recorder.getStatus().isRecording) return;
-    try { await finishPart(); } catch { /* already stopped */ }
-    try {
-      await startRecording();
-      setNotice(`Enregistrement coupé à ${new Date().toLocaleTimeString().slice(0, 5)}, reparti tout seul.`);
-    } catch {
-      setNotice('Enregistrement coupé (appel ?). Rouvre BigBro pour reprendre.');
-      partStartedMs.current = Date.now(); // try again at the next check
-    }
-    upload();
-  });
+  // Every 5 s, and when the app comes back to the screen: is the microphone still on? If not, retries for as
+  // long as the person does not stop.
+  const watch = () => {
+    if (checking.current || !rec.current) return;
+    checking.current = true;
+    serial(async () => {
+      const r = rec.current;
+      if (r && !r.since && (!endExpected.current || Date.now() - partStartedMs.current < 3000)) return; // just started, or its end is being dealt with
+      const todo = decide({ state: !r ? 'stopped' : r.since ? 'interrupted' : 'recording', status: { isRecording: recorder.isRecording } });
+      if (todo === 'retry') await resume();
+      if (todo !== 'interrupted') return;
+      // The event of a normal end, or of Stop in the notification, may be on its way: look again.
+      if (!offSeen.current) { offSeen.current = true; setTimeout(watch, 300); return; }
+      await interrupt();
+      refresh();
+      upload();
+    }).finally(() => { checking.current = false; });
+  };
 
   useEffect(() => {
     refresh();
-    const ready = SecureStore.getItemAsync('pairing').then((v) => {
-      if (!v) { setGuide(true); return; }
-      pairingRef.current = JSON.parse(v);
+    // In the chain of the recorder: nothing is recorded before the parts left by the last time are safe.
+    const ready = serial(async () => {
+      const v = await SecureStore.getItemAsync('pairing');
+      pairingRef.current = v ? JSON.parse(v) : null;
+      try {
+        const n = recover(pairingRef.current);
+        if (n) { setTab('record'); setNotice(n > 1 ? `${n} parties interrompues ont été récupérées.` : 'Une partie interrompue a été récupérée.'); }
+      } catch { /* they stay there: at the next launch */ }
+      if (!v) { setGuide(true); refresh(); return; }
       dropSharedCopies();
       adopt(pairingRef.current);
       setPairing(pairingRef.current);
       refresh();
       upload();
-    });
+    }).catch((e) => setNotice(`Erreur : ${e?.message ?? e}`));
     const retry = setInterval(upload, RETRY_MS);
     const watcher = setInterval(watch, WATCH_MS);
     const tick = setInterval(() => setNow(Date.now()), 1000);
-    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') { refresh(); upload(); } });
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') { refresh(); watch(); upload(); } });
     // Pairing link opened from the phone camera (QR code of pair.sh).
     const onLink = (url) => {
       if (!url?.startsWith('bigbro://pair')) return;
       try { onPaired(parsePairing(url)); } catch (e) { Alert.alert('QR code', e.message); }
     };
     ready.then(() => Linking.getInitialURL()).then(onLink); // once the current account is known
-    const linkSub = Linking.addEventListener('url', ({ url }) => onLink(url));
+    const linkSub = Linking.addEventListener('url', ({ url }) => ready.then(() => onLink(url)));
     return () => { clearInterval(retry); clearInterval(watcher); clearInterval(tick); sub.remove(); linkSub.remove(); };
   }, []);
 
@@ -310,8 +379,9 @@ export default function App() {
   if (ai && pairing) return <Ai pairing={pairing} state={store.data?.ai} onClose={() => { setAi(false); store.load(true); }} onSent={() => store.load(true)} />;
   if (profile) return <Profile pairing={pairing} ai={store.data?.ai} onClose={() => setProfile(false)} onPair={() => setGuide(true)} onAi={() => setAi(true)} />;
 
-  const elapsed = recording && mmss(now - recording.startMs);
-  const erasable = recording || partsToErase(mine(), now).names.length > 0;
+  const cut = recording?.since;
+  const elapsed = recording && !cut && mmss(now - recording.startMs);
+  const erasable = elapsed || partsToErase(mine(), now).names.length > 0;
   const go = (t) => { setTab(t); setTrail([]); };
   return (
     <View style={s.screen}>
@@ -323,13 +393,18 @@ export default function App() {
             <Pressable onPress={() => setProfile(true)} style={s.link} accessibilityRole="button"><Text style={s.linkText}>Profil</Text></Pressable>
           </View>
           <View style={s.recorder}>
-            <Text style={[s.clock, !recording && s.clockOff]}>{elapsed ?? '0:00'}</Text>
-            <Pressable onPress={onRecordPress} style={({ pressed }) => [s.ring, pressed && s.pressed]}
+            <View style={s.top}>
+              {cut
+                ? <Text style={s.cut} accessibilityLiveRegion="polite">Micro coupé depuis {hhmm(cut)}</Text>
+                : <Text style={[s.clock, !recording && s.clockOff]}>{elapsed || '0:00'}</Text>}
+            </View>
+            <Pressable onPress={onRecordPress} style={({ pressed }) => [s.ring, cut && s.ringCut, pressed && s.pressed]}
               accessibilityRole="button" accessibilityLabel={recording ? "Arrêter l'enregistrement" : 'Enregistrer'}>
-              <View style={recording ? s.stop : s.start} />
+              <View style={[recording ? s.stop : s.start, cut && s.stopCut]} />
             </Pressable>
-            <Text style={s.hint}>{recording
-              ? `Partie ${recording.part} en cours. Tu peux verrouiller l'écran.`
+            <Text style={s.hint}>{cut
+              ? 'BigBro réessaie. Garde l’appli ouverte pour reprendre plus vite.'
+              : recording ? `Partie ${recording.part} en cours. Tu peux verrouiller l'écran.`
               : "Envoyé à ton PC toutes les 15 minutes, même écran verrouillé."}</Text>
           </View>
           {erasable && (
@@ -359,9 +434,9 @@ export default function App() {
         <Tab label="À faire" on={tab === 'todo'} onPress={() => go('todo')} />
         {/* Opens the recorder, never stops it: a stray tap must not end the day's recording. */}
         <Pressable onPress={() => go('record')} style={s.tab} accessibilityRole="tab"
-          accessibilityLabel={recording ? 'Enregistrement en cours' : 'Enregistrer'} accessibilityState={{ selected: tab === 'record' }}>
-          <View style={[s.mic, recording && s.micOn]}>
-            {recording ? <Text style={s.micTime}>{elapsed}</Text> : <View style={s.micDot} />}
+          accessibilityLabel={cut ? 'Micro coupé, BigBro réessaie' : recording ? 'Enregistrement en cours' : 'Enregistrer'} accessibilityState={{ selected: tab === 'record' }}>
+          <View style={[s.mic, elapsed && s.micOn, cut && s.micCut]}>
+            {recording ? <Text style={[s.micTime, cut && s.micCutText]} maxFontSizeMultiplier={1.2}>{cut ? 'Coupé' : elapsed}</Text> : <View style={s.micDot} />}
           </View>
         </Pressable>
         <Tab label="Journées" on={tab === 'activity'} onPress={() => go('activity')} />
@@ -376,7 +451,7 @@ const partLabel = (n) => `${n.slice(11, 16).replace('-', ':')}, partie ${n.slice
 
 const Tab = ({ label, on, onPress }) => (
   <Pressable onPress={onPress} style={s.tab} accessibilityRole="tab" accessibilityState={{ selected: on }}>
-    <Text style={[s.tabText, on && s.tabOn]} numberOfLines={1}>{label}</Text>
+    <Text style={[s.tabText, on && s.tabOn]} numberOfLines={1} maxFontSizeMultiplier={1.2}>{label}</Text>
   </Pressable>
 );
 
@@ -425,9 +500,13 @@ const s = StyleSheet.create({
   recorder: { alignItems: 'center', paddingVertical: 36, gap: 28 },
   clock: { color: C.text, fontSize: 64, fontWeight: '300', letterSpacing: -2, fontVariant: ['tabular-nums'] },
   clockOff: { color: C.line3 },
+  top: { minHeight: 85, justifyContent: 'center' }, // the button stays under the finger when the clock gives way to text
+  cut: { color: C.amber, fontSize: 26, fontWeight: '600', letterSpacing: -0.4, textAlign: 'center' },
   ring: { width: 92, height: 92, borderRadius: 46, borderWidth: 4, borderColor: C.text, alignItems: 'center', justifyContent: 'center' },
   start: { width: 74, height: 74, borderRadius: 37, backgroundColor: '#e5484d' },
   stop: { width: 34, height: 34, borderRadius: 7, backgroundColor: '#e5484d' },
+  ringCut: { borderColor: C.line3 },
+  stopCut: { backgroundColor: C.text },
   pressed: { opacity: 0.6 },
   hint: { color: C.dim, fontSize: 15, lineHeight: 21, textAlign: 'center', maxWidth: 280 },
   notice: { color: C.amber, fontSize: 14, lineHeight: 20 },
@@ -449,6 +528,8 @@ const s = StyleSheet.create({
   tabOn: { color: C.text, fontWeight: '700' },
   mic: { width: 60, height: 44, borderRadius: 22, backgroundColor: C.line2, alignItems: 'center', justifyContent: 'center' },
   micOn: { backgroundColor: '#c9363b' },
+  micCut: { borderWidth: 1.5, borderColor: C.amber },
+  micCutText: { color: C.amber },
   micDot: { width: 18, height: 18, borderRadius: 9, backgroundColor: '#e5484d' },
   micTime: { color: '#fff', fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
   scanner: { flex: 1, backgroundColor: '#000' },

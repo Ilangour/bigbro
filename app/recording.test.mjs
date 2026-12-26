@@ -1,0 +1,238 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import * as logic from './logic.js';
+import * as recording from './recording.js';
+import { cutAt, decide, leftovers, resumedText } from './recording.js';
+
+const at = (o) => decide({ state: 'recording', endsAt: 900000, now: 180000, platform: 'android', ...o });
+const finished = { isFinished: true, hasError: false };
+
+test('the end of a part is told by its planned end, even for a part of a few seconds', () => {
+  assert.equal(at({ status: finished, now: 900020 }), 'next');
+  assert.equal(at({ status: finished, now: 899000 }), 'next');
+  assert.equal(at({ status: finished, now: 900000, platform: 'ios' }), 'next');
+  assert.equal(at({ status: finished, endsAt: 2000, now: 2010 }), 'next'); // armed for 2 s only
+});
+
+test('finished well before: Stop in the Android notification; on iPhone, the system', () => {
+  assert.equal(at({ status: finished }), 'stopped');
+  assert.equal(at({ status: finished, platform: 'ios' }), 'interrupted');
+  assert.equal(at({ status: { ...finished, hasError: true } }), 'interrupted');
+  assert.equal(at({ status: { ...finished, hasError: true }, now: 900000 }), 'interrupted');
+});
+
+test('checks: microphone off, retry while interrupted, nothing once stopped', () => {
+  assert.equal(at({ status: { isRecording: true } }), null);
+  assert.equal(at({ status: { isRecording: false } }), 'interrupted');
+  assert.equal(at({ state: 'interrupted', status: { isRecording: false } }), 'retry');
+  assert.equal(at({ state: 'interrupted', status: finished }), null);
+  assert.equal(at({ state: 'stopped', status: { isRecording: false } }), null);
+});
+
+test('when the microphone went off, and what the person reads', () => {
+  const t = (h, m) => new Date(2026, 11, 25, h, m).getTime();
+  assert.equal(cutAt(1000, 0, 9000), 9000);
+  assert.equal(cutAt(1000, 5000, 9000), 6000); // noticed late
+  assert.equal(cutAt(1000, 50000, 9000), 9000);
+  assert.equal(resumedText(t(10, 42), t(10, 47)), 'Coupé de 10:42 à 10:47, reparti tout seul.');
+  assert.equal(resumedText(t(9, 5), t(9, 5)), 'Coupé à 09:05, reparti tout seul.');
+});
+
+test('recovery takes parts only: not empty, foreign, queued or running files', () => {
+  const f = (name, size = 9) => ({ name, size });
+  assert.deepEqual(leftovers([
+    f('2026-12-25_10-00-00 2.m4a'), f('2026-12-25_10-00-00 1.m4a'), f('2026-12-25_11-00-00 1.m4a', 0),
+    f('2026-12-25_11-30-00 1.m4a', null), f('recording-1b2c.m4a'), f('2026-12-25_12-00-00 1.m4a.tmp'),
+    f('2026-12-25_13-00-00 1.m4a'), f('2026-12-25_14-00-00 1.m4a'),
+  ], ['2026-12-25_13-00-00 1.m4a'], '2026-12-25_14-00-00 1.m4a'), ['2026-12-25_10-00-00 1.m4a', '2026-12-25_10-00-00 2.m4a']);
+});
+
+// The real recorder functions of App.js, cut out of the file, with fake native modules.
+const src = readFileSync(new URL('./App.js', import.meta.url), 'utf8');
+const options = src.slice(src.indexOf('const OPTIONS'), src.indexOf('const RETRY_MS'));
+const body = src.slice(src.indexOf('  // When the current part began, and now.'), src.indexOf('  useEffect(() => {\n    refresh();'));
+
+function phone(t, OS = 'ios') {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 25, 10, 0).getTime() });
+  const disk = new Map(); // path -> size
+  const S = { disk, mic: false, inCall: false, prepares: 0, notices: [], blocked: null, asked: 0 };
+  class File {
+    constructor(...p) { this.path = p.join('/'); }
+    get exists() { return disk.has(this.path); }
+    get size() { return disk.get(this.path) ?? null; }
+    async move(to) { assert.ok(!to.exists, 'a queued part is overwritten'); disk.set(to.path, this.size); disk.delete(this.path); }
+    delete() { disk.delete(this.path); }
+    writeSync() { disk.set(this.path, 1); }
+  }
+  const recorder = {
+    uri: '',
+    get isRecording() { return S.mic; },
+    getStatus: () => ({ isRecording: S.mic, durationMillis: 0 }),
+    async prepareToRecordAsync(o) {
+      S.prepares++;
+      assert.equal(o.sampleRate, 16000);
+      if (S.prepared) throw new Error('already prepared');
+      if (S.inCall) throw new Error('Session activation failed (!int)');
+      S.prepared = true;
+      recorder.uri = `file://running/${o.fileName}.m4a`;
+      disk.set(`running/${o.fileName}.m4a`, 0);
+    },
+    record: ({ forDuration }) => {
+      if (S.refuseRecord) throw new Error('no service');
+      S.mic = true; S.forDuration = forDuration; disk.set(recorder.uri.slice(7), 9);
+    },
+    stop: async () => { S.mic = false; S.prepared = false; },
+  };
+  const ref = (v) => ({ current: v });
+  const ctx = {
+    ...logic, ...recording, recorder, File, Platform: { OS, Version: 36 }, performance: { now: () => Date.now() - 5e11 },
+    AudioQuality: {}, IOSOutputFormat: {}, Alert: { alert: (title, text, buttons) => buttons.at(-1).onPress() },
+    WARNED: { exists: true }, NOTIFIED: new File('asked'), eraseDir: () => 'erase', queueDir: () => 'queue', accountKey: () => 'a',
+    runningFile: (n) => new File('running', n),
+    rec: ref(null), pairingRef: ref({}), recent: ref([]), partStartedMs: ref(0), endExpected: ref(false), endsAt: ref(0),
+    offSeen: ref(false), checking: ref(false), onStatus: ref(null), chain: ref(Promise.resolve()),
+    refresh() {}, upload() {}, setNotice: (n) => S.notices.push(n), setSent() {},
+    requestRecordingPermissionsAsync: async () => ({ granted: true }), requestNotificationPermissionsAsync: async () => { S.asked++; },
+    setAudioModeAsync: async (m) => { S.mode = m.interruptionMode; },
+  };
+  ctx.serial = (fn) => (ctx.chain.current = ctx.chain.current.then(fn, fn));
+  const api = new Function(...Object.keys(ctx), `${options}${body}\nreturn { toggleRecording, watch, eraseRecent };`)(...Object.values(ctx));
+  const settle = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
+  return {
+    S, ctx,
+    tap: async () => { api.toggleRecording(); await settle(); },
+    erase: async () => { api.eraseRecent(); await settle(); },
+    // The regular check, and its second look 300 ms later.
+    check: async (n = 1) => { while (n--) { t.mock.timers.tick(4700); api.watch(); await settle(); t.mock.timers.tick(300); await settle(); } },
+    look: async () => { api.watch(); await settle(); },
+    wait: (ms) => t.mock.timers.tick(ms),
+    // The recorder stops by itself: end of the part, Stop in the notification, error.
+    finish: async (st) => { S.mic = false; S.prepared = false; ctx.onStatus.current({ ...finished, url: recorder.uri, ...st }); await settle(); },
+    queue: () => [...disk.keys()].filter((k) => k.startsWith('queue/')).map((k) => k.slice(6)),
+    running: () => [...disk.keys()].filter((k) => k.startsWith('running/')),
+    notice: () => S.notices.at(-1),
+  };
+}
+
+test('a call: 3 failed retries, then a new recording; the part is saved once', async (t) => {
+  const p = phone(t);
+  await p.tap();
+  assert.equal(p.S.mode, 'mixWithOthers');
+  p.wait(60000);
+  p.S.inCall = true; p.S.mic = false;
+  await p.check();
+  assert.deepEqual(p.queue(), ['2026-12-25_10-00-00 1.m4a']);
+  assert.ok(p.ctx.rec.current.since);
+  const before = p.S.prepares;
+  await p.check(3);
+  assert.equal(p.S.prepares, before + 3);
+  p.S.inCall = false;
+  await p.check();
+  assert.equal(p.S.mic, true);
+  assert.equal(p.ctx.rec.current.part, 1);
+  assert.equal(p.notice(), 'Coupé à 10:01, reparti tout seul.');
+  assert.equal(p.queue().length, 1);
+  assert.deepEqual(p.running(), [`running/${p.ctx.rec.current.prefix} 1.m4a`]);
+});
+
+test('a call at the 15th minute ends in recording again', async (t) => {
+  const p = phone(t);
+  await p.tap();
+  p.wait(900000); p.S.inCall = true;
+  await p.finish();
+  assert.ok(p.ctx.rec.current.since);
+  await p.check(20);
+  p.S.inCall = false;
+  await p.check();
+  assert.equal(p.S.mic, true);
+  assert.equal(p.notice(), 'Coupé de 10:15 à 10:16, reparti tout seul.');
+  assert.deepEqual(p.queue(), ['2026-12-25_10-00-00 1.m4a']);
+});
+
+test('parts follow each other', async (t) => {
+  const p = phone(t, 'android');
+  await p.tap();
+  assert.equal(p.S.mode, 'doNotMix');
+  p.wait(900010); await p.finish();
+  assert.equal(p.S.mic, true);
+  p.wait(899990); await p.finish();
+  assert.deepEqual(p.queue(), ['2026-12-25_10-00-00 1.m4a', '2026-12-25_10-00-00 2.m4a']);
+  assert.equal(p.ctx.rec.current.part, 3);
+  assert.equal(p.S.asked, 1);
+});
+
+test('Stop in the notification stops, even if a check sees the microphone off first', async (t) => {
+  const p = phone(t, 'android');
+  await p.tap();
+  p.wait(180000); p.S.mic = false;
+  await p.look(); // the event is still on its way
+  const before = p.S.prepares;
+  await p.finish();
+  await p.check(5);
+  assert.equal(p.S.prepares, before);
+  assert.equal(p.ctx.rec.current, null);
+  assert.equal(p.notice(), 'Arrêté depuis la notification.');
+  assert.equal(p.queue().length, 1);
+  await p.tap();
+  assert.equal(p.S.asked, 1); // not asked again
+});
+
+test('an error of the recorder: saved, started again', async (t) => {
+  const p = phone(t, 'android');
+  await p.tap(); p.wait(60000);
+  await p.finish({ hasError: true, url: null });
+  assert.equal(p.S.mic, true);
+  assert.equal(p.queue().length, 1);
+  await p.finish({ hasError: true, url: null }); // at once again: not in a loop
+  assert.equal(p.S.mic, false);
+  await p.check();
+  assert.equal(p.S.mic, true);
+});
+
+test('prepared but not started: the next attempt is not refused, no empty file stays', async (t) => {
+  const p = phone(t, 'android');
+  await p.tap(); p.wait(60000);
+  p.S.refuseRecord = true;
+  await p.finish({ hasError: true, url: null });
+  await p.check(2);
+  assert.deepEqual(p.running(), []);
+  p.S.refuseRecord = false;
+  await p.check();
+  assert.equal(p.S.mic, true);
+});
+
+test('stopped by the person while interrupted: no retry is left', async (t) => {
+  const p = phone(t);
+  await p.tap(); p.wait(60000);
+  p.S.inCall = true; p.S.mic = false;
+  await p.check(2);
+  await p.tap();
+  assert.equal(p.ctx.rec.current, null);
+  p.S.inCall = false;
+  const before = p.S.prepares;
+  await p.check(10);
+  assert.equal(p.S.prepares, before);
+  assert.equal(p.S.mic, false);
+  assert.equal(p.queue().length, 1);
+});
+
+test('erasing: the running part disappears; while interrupted, it does not turn the microphone on', async (t) => {
+  const p = phone(t, 'android');
+  await p.tap(); p.wait(60000);
+  const erased = p.running();
+  await p.erase();
+  assert.equal(p.S.mic, true);
+  assert.equal(p.running().length, 1);
+  assert.notDeepEqual(p.running(), erased);
+  p.wait(60000); p.S.inCall = true; p.S.mic = false;
+  await p.check(2);
+  assert.equal(p.queue().length, 1);
+  p.S.inCall = false;
+  await p.erase();
+  assert.deepEqual(p.queue(), []);
+  assert.equal(p.S.mic, false);
+  assert.equal(p.notice(), 'Effacé.');
+  await p.check();
+  assert.equal(p.S.mic, true);
+});

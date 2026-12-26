@@ -1,7 +1,9 @@
 // Each account paired on this phone has its own folders: parts waiting to be sent, dashboard, texts already
 // opened. Nothing recorded or read with one account can be sent to, or shown in, another.
+import { Platform } from 'react-native';
 import { Directory, File, Paths } from 'expo-file-system';
 import { accountId } from './logic';
+import { leftovers } from './recording';
 
 const inside = (root, ...path) => {
   const dir = new Directory(root, ...path);
@@ -15,6 +17,19 @@ export const queueDir = (p) => (p ? inside(accountDir(p), 'queue') : inside(Path
 // What was asked to be erased, until the PC knows it.
 export const eraseDir = (p) => inside(accountDir(p), 'erase');
 export const partsIn = (dir) => dir.list().filter((f) => f instanceof File && f.name.endsWith('.m4a')).map((f) => f.name).sort();
+
+// Where expo-audio writes the part being recorded (directory: 'document').
+const recorderDir = () => inside(Paths.document, Platform.OS === 'ios' ? 'ExpoAudio' : 'Audio');
+export const runningFile = (name) => new File(recorderDir(), name);
+
+// Puts in the queue the parts cut short because the app was killed. The account cannot change during a
+// recording: they belong to the stored one. Returns how many.
+export function recover(p, running) {
+  const from = recorderDir(), to = queueDir(p);
+  const names = leftovers(from.list().filter((f) => f instanceof File), partsIn(to), running);
+  for (const name of names) new File(from, name).moveSync(new File(to, name));
+  return names.length;
+}
 
 // Gives the account the parts recorded before any pairing, and what the versions without accounts kept for it.
 export function adopt(p) {
