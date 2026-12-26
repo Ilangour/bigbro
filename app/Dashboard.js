@@ -540,7 +540,7 @@ function Project({ p, ticks, reading }) {
       {p.decisions.map((d) => (
         <View key={d.date + d.text}>
           <Item text={d.text} said={saidLabel(d, d.lean ? 'pas encore tranché, dit' : 'décidé')} source={d.source} open={open} />
-          {d.before?.map((b, i) => <Text key={i} style={s.earlier}>{saidLabel(b, 'Avant,')} : {b.text}</Text>)}
+          {d.before?.map((b, i) => <Text key={i} style={s.earlier}>{saidLabel(b, b.lean ? 'Avant, dit' : 'Avant, décidé')} : {b.text}</Text>)}
         </View>
       ))}
 
