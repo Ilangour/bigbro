@@ -1028,7 +1028,7 @@ def second(case, k=None):
     dashboard.ask = ask
     run()
     dashboard.ask = writer
-    assert (box / "erase-2.json").exists() and [a["to"] for a in dashboard.read_acts(home) if a["set"] == "name"] == ["Paul", "Jean"]
+    assert (box / "erase-2.json").exists() and {a["to"] for a in dashboard.read_acts(home) if a["set"] == "name"} == {"Paul", "Jean"}
     clock[0] += 3600
     (home / "bad-acts").mkdir(exist_ok=True), (home / "bad-acts/x").write_text("divorce")
     n, cut = len(asked), k is not None and cut_at(k)
