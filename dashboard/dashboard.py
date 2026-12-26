@@ -687,9 +687,6 @@ def undo_erased(home, board, seen, erased):
         f.unlink(missing_ok=True)
     save(home / "dashboard.json", old)
     save_twice(home / "processed.json", sorted(seen))
-    if acts := read_acts(home):
-        write_acts(home, forget(acts, old, erased, DATA / "transcripts" / home.name), "w")
-    shutil.rmtree(home / "bad-acts", ignore_errors=True)
     save_twice(home / "batches.json", batches[:first])  # last: a crash before this starts again
     return old
 
@@ -861,7 +858,7 @@ def main():
 
     erased = erased_by(args.owner)
     take = lambda: take_acts(home, public.parent, board, erased_by(args.owner), DATA / "transcripts" / args.owner)
-    take()  # before the board goes back: a task decided just now is still on it; undo_erased() then goes over the acts
+    take()  # before the board goes back: a task decided just now is still on it; forget() then goes over the acts
     if (old := undo_erased(home, board, seen, erased)) is not None:
         board, batches = old, read_twice(log)
         print("Erased recordings taken out of the dashboard", flush=True)
@@ -872,6 +869,13 @@ def main():
     if first < len(batches) and (version := version_before(home, batches, first)) and version[1] == first and version[0]["projects"] != board["projects"]:
         board = go_back(version)
 
+    # Judged on its own, not in undo_erased(): a part waiting to be read again is in no batch, but the acts still hold its words.
+    judged = home / "forgotten.json"  # the erased parts the acts were already cleaned of; safe to lose
+    if erased and recall(judged, None) != sorted(erased):
+        if acts := read_acts(home):
+            write_acts(home, forget(acts, board, erased, DATA / "transcripts" / args.owner), "w")
+        shutil.rmtree(home / "bad-acts", ignore_errors=True)
+        save(judged, sorted(erased))  # last: a crash before this starts again
     acts = read_acts(home)
     publish()  # even empty: the app then knows that something fills it
 

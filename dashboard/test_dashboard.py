@@ -1007,6 +1007,65 @@ for case in ("batch", "erasure", "repair", "both"):
             break
     assert k > 10, (case, k)
 
+# A second part erased while the first erasure is made good: it is in no batch, but the acts still hold its words
+def second(case, k=None):
+    """Part 0 erased, then part 1 before it is read again: during the call, or while Claude cannot be reached."""
+    fill(3)
+    for i in (1, 2):  # the names are really said: a name written nowhere is forgotten at the first erasure
+        transcript(f"{STEMS[i]}.json", (place / f"{STEMS[i]}.json").read_text().replace(W4[i], f"Monsieur {W4[i]}"))
+    ids = {x["what"]: x["id"] for x in shown()["projects"][0]["mine"]}
+    send(*({"id": f"name-{i}", "at": "2026-12-26T11:00:00+01:00", "set": "name", "from": f"Monsieur {W4[i]}", "to": to} for i, to in ((1, "Paul"), (2, "Jean"))),
+         act(5, "2026-12-26T11:00:00", "done", "Penser au devis", ids["Penser au devis"], {"date": "2026-12-26", "time": "09:32:00"}))
+    run()
+    dashboard.MAX_CHARS = 120_000
+    request(STEMS[0])
+
+    def ask(r, a):
+        request(STEMS[1], file="erase-2.json")
+        if case == "offline":
+            raise SystemExit("offline")
+        return writer(r, a)
+    dashboard.ask = ask
+    run()
+    dashboard.ask = writer
+    assert (box / "erase-2.json").exists() and [a["to"] for a in dashboard.read_acts(home) if a["set"] == "name"] == ["Paul", "Jean"]
+    clock[0] += 3600
+    (home / "bad-acts").mkdir(exist_ok=True), (home / "bad-acts/x").write_text("divorce")
+    n, cut = len(asked), k is not None and cut_at(k)
+    clock[0] += 3600
+    later_runs()
+    part(3)
+    later_runs()
+    assert not written("divorce") and not any("divorce" in r for r in asked[n:]), (case, k, written("divorce"))
+    assert tasks_shown() == {"devis": "done", "radiateur": "mine"} and titles() == ["devis", "radiateur"], (case, k, tasks_shown())
+    assert {"act1", "act5", "name-1"} <= set(shown()["heard"]) and [a["to"] for a in dashboard.read_acts(home) if a["set"] == "name"] == ["Jean"]
+    return cut
+
+
+for case in ("during", "offline"):
+    second(case)
+    for k in itertools.count():
+        if not second(case, k):
+            break
+    assert k > 10, (case, k)
+# Judged once for each erasure, not at every run: it can read a year of transcripts
+plain_forget, judged = dashboard.forget, []
+dashboard.forget = lambda *a: judged.append(1) or plain_forget(*a)
+later_runs()
+assert judged == []
+for damage in ("", "{", "3"):  # safe to lose
+    (home / "forgotten.json").write_text(damage)
+    later_runs()
+    assert len(judged) == 1 and not written("divorce")
+    judged.clear()
+dashboard.forget = plain_forget
+# Words an earlier version left there: gone at the first run, without a call
+(home / "forgotten.json").unlink()
+dashboard.write_acts(home, [act(8, "2026-12-26T11:00:00", "refused", "Penser au divorce", None, {"date": "2026-12-26", "time": "09:17:00"})], "a")
+asked.clear()
+run()
+assert not written("divorce") and asked == [] and "act8" in shown()["heard"]
+
 # A file that cannot be written leaves the old one, and no words in a .tmp
 plain_fsync = os.fsync
 os.fsync = lambda fd: (_ for _ in ()).throw(OSError(errno.ENOSPC, "No space left on device"))
