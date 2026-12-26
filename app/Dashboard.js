@@ -2,7 +2,7 @@
 // to the inbox; the last copy received stays on the phone, so it also opens without the network.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AccessibilityInfo, Animated, AppState, BackHandler, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
+  AccessibilityInfo, Animated, AppState, BackHandler, Keyboard, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
 } from 'react-native';
 import { File } from 'expo-file-system';
 import { accountDir } from './account';
@@ -450,7 +450,8 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
   const under = day ? trail.slice(0, -1) : trail;
   const page = under.at(-1);
   const project = useMemo(() => data?.projects.find((p) => p.id === page?.project), [data, page]);
-  const open = (next) => setTrail([...trail, next]);
+  // A day covers the search field without removing it: the keyboard would stay over the text.
+  const open = (next) => { Keyboard.dismiss(); setTrail([...trail, next]); };
   const reading = { me: api.data?.me, known: new Set((api.data?.days ?? []).map((d) => d.day)), open };
 
   // A new page starts at the top; going back, or to another tab, returns to where it was. Tapping the active
