@@ -64,8 +64,9 @@ export function useDashboard(pairing) {
   const id = pairing && accountId(pairing);
   // `etag`: of the board shown, once it is also saved on the phone.
   const [state, setState] = useState({ id: null, data: null, acts: [], seen: null, error: null });
-  const latest = useRef(state);
+  const latest = useRef(state), current = useRef(id);
   latest.current = state;
+  current.current = id;
   const { data, acts, seen, error } = state.id === id ? state : { data: null, acts: [], seen: null, error: null };
   const [loading, setLoading] = useState(false);
 
@@ -88,6 +89,7 @@ export function useDashboard(pairing) {
       if (!r.ok && r.status !== 404) throw new Error(`Le PC a répondu ${r.status}.`);
       const text = r.ok ? await r.text() : '{"updated":"","projects":[],"none":true}'; // 404: nothing on the PC fills it, as far as we know
       const d = JSON.parse(text);
+      if (current.current !== id) return; // another account since: writing would bring back the folder of one that left
       let saved = r.ok;
       try {
         boardFile(pairing).writeSync(text);
@@ -735,6 +737,8 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
   const toWanted = () => { if (wanted.current) scroll.current?.scrollTo({ y: wanted.current, animated: false }); };
   const onGrown = () => { toWanted(); requestAnimationFrame(toWanted); }; // Android can tell the new height before it accepts to scroll there
   const onScroll = ({ nativeEvent: { contentOffset: { y } } }) => {
+    // The title leaves when a day opens: the page gets taller, and Android pulls its end down. Undone by onLayout at the return.
+    if (day) { wanted.current = places.get(place); return; }
     places.set(at.current.place, y);
     if (Math.abs(y - wanted.current) < 1) wanted.current = null;
   };
@@ -773,7 +777,7 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
   return (
     <View style={s.flex}>
       <ScrollView ref={scroll} style={s.flex} contentContainerStyle={[s.content, page && s.page, covered > 0 && { paddingBottom: covered + 24 }]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
-        onScroll={onScroll} onMomentumScrollEnd={onScroll} scrollEventThrottle={16} onContentSizeChange={onGrown} onScrollBeginDrag={() => { wanted.current = null; }}
+        onScroll={onScroll} onMomentumScrollEnd={onScroll} scrollEventThrottle={16} onContentSizeChange={onGrown} onLayout={onGrown} onScrollBeginDrag={() => { wanted.current = null; }}
         accessibilityElementsHidden={!!day} importantForAccessibility={day ? 'no-hide-descendants' : 'auto'}
         refreshControl={<RefreshControl refreshing={(loading && !!data) || (pulled && api.loading)} onRefresh={() => { setPulled(true); load(); api.load(); }} tintColor={C.dim} colors={[C.text]} progressBackgroundColor={C.raised} />}>
         {page && <TextButton label="‹ Retour" onPress={back} style={s.back} />}
