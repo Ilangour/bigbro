@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as logic from './logic.js';
 import * as recording from './recording.js';
-import { cutAt, decide, leftovers, resumedText } from './recording.js';
+import { clockMoved, cutAt, decide, leftovers, nearlyFull, resumedText } from './recording.js';
 
 const at = (o) => decide({ state: 'recording', endsAt: 900000, now: 180000, platform: 'android', ...o });
 const finished = { isFinished: true, hasError: false };
@@ -84,9 +84,12 @@ function phone(t, OS = 'ios') {
     },
     stop: async () => { S.mic = false; S.prepared = false; },
   };
+  S.jump = 0; // what was added to the clock by hand
+  const steady = () => Date.now() - S.jump - 5e11;
   const ref = (v) => ({ current: v });
   const ctx = {
-    ...logic, ...recording, theRecorder: () => recorder, File, Platform: { OS, Version: 36 }, performance: { now: () => Date.now() - 5e11 },
+    ...logic, ...recording, theRecorder: () => recorder, File, Platform: { OS, Version: 36 }, performance: { now: steady },
+    readClock: () => ({ wall: Date.now(), steady: steady(), offset: S.offset ?? -60 }),
     AudioQuality: {}, IOSOutputFormat: {}, Alert: { alert: (title, text, buttons) => buttons.at(-1).onPress() },
     WARNED: { exists: true }, NOTIFIED: new File('asked'), eraseDir: () => 'erase', queueDir: () => 'queue', accountKey: () => 'a',
     runningFile: (n) => new File('running', n),
@@ -107,6 +110,7 @@ function phone(t, OS = 'ios') {
     check: async (n = 1) => { while (n--) { t.mock.timers.tick(4700); api.watch(); await settle(); t.mock.timers.tick(300); await settle(); } },
     look: async () => { api.watch(); await settle(); },
     wait: (ms) => t.mock.timers.tick(ms),
+    setClock: (by) => { S.jump += by; t.mock.timers.setTime(Date.now() + by); },
     // The recorder stops by itself: end of the part, Stop in the notification, error.
     finish: async (st) => { S.mic = false; S.prepared = false; ctx.onStatus.current({ ...finished, url: recorder.uri, ...st }); await settle(); },
     queue: () => [...disk.keys()].filter((k) => k.startsWith('queue/')).map((k) => k.slice(6)),
@@ -263,4 +267,33 @@ test('a question left without an answer, its screen closed, does not block the n
   p.S.dead = false;
   await p.tap();
   assert.equal(p.S.mic, true);
+});
+
+test('the clock was changed: more than a minute, or another time zone; a small correction is not a change', () => {
+  const then = { wall: 5000, steady: 100, offset: -60 }, after = (wall, steady, offset = -60) => clockMoved(then, { wall: 5000 + wall, steady: 100 + steady, offset });
+  assert.equal(after(900000, 900000), false);
+  assert.equal(after(920000, 900000), false);
+  assert.equal(after(900000 - 3600000, 900000), true);
+  assert.equal(after(900000 + 3600000, 900000), true);
+  assert.equal(after(900000, 900000, -120), true);
+});
+
+for (const [what, by, offset, prefix] of [['set back 1 h', -3600000, -60, '2026-12-25_09-15-00'], ['forward 1 h', 3600000, -60, '2026-12-25_11-15-00'], ['in another time zone', 0, 0, '2026-12-25_10-15-00']]) {
+  test(`the clock is ${what} during a part: then a new recording, of a whole part`, async (t) => {
+    const p = phone(t, 'android');
+    await p.tap();
+    p.wait(600000); p.setClock(by); p.S.offset = offset; p.wait(300000);
+    await p.finish();
+    assert.equal(p.S.mic, true);
+    assert.deepEqual([p.ctx.rec.current.prefix, p.ctx.rec.current.part, p.S.forDuration], [prefix, 1, 900]);
+    assert.deepEqual(p.queue(), ['2026-12-25_10-00-00 1.m4a']);
+    p.wait(900000); await p.finish(); // then the parts follow each other again
+    assert.deepEqual([p.ctx.rec.current.prefix, p.ctx.rec.current.part, p.S.forDuration], [prefix, 2, 900]);
+  });
+}
+
+test('nearly no room left on the phone: said only when it is known', () => {
+  assert.equal(nearlyFull(99e6), true);
+  assert.equal(nearlyFull(0), true);
+  for (const x of [100e6, 5e9, undefined, null, NaN, '12', -1]) assert.equal(nearlyFull(x), false);
 });

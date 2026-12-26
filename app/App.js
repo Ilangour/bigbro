@@ -11,7 +11,7 @@ import { adopt, dropSharedCopies, eraseDir, partsIn, queueDir, recover, runningF
 import {
   accountId, accountName, basicAuth, msUntilPartEnd, parsePairing, PART_S, partName, partsToErase, recordingPrefix, sendAll, uploadUrl,
 } from './logic';
-import { cutAt, decide, hhmm, resumedText } from './recording';
+import { clockMoved, cutAt, decide, hhmm, nearlyFull, resumedText } from './recording';
 import Dashboard, { useDashboard } from './Dashboard';
 import Guide from './Guide';
 import Ai from './Ai';
@@ -43,7 +43,7 @@ const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) %
 // What records lives as long as the app, not as its screen: on Android, Back, a swipe in the recent apps or another
 // text size closes the screen while the recording goes on. The next screen, which may open before the last one is
 // gone, takes it over: nothing here is emptied when a screen closes.
-// null: stopped. { prefix, startMs, part, queue, account }: recording. { since }: interrupted, the microphone
+// null: stopped. { prefix, startMs, clock, part, queue, account }: recording. { since }: interrupted, the microphone
 // is off but the person did not stop: it is started again as soon as possible.
 const rec = { current: null };
 const pairingRef = { current: null };
@@ -58,6 +58,7 @@ const offSeen = { current: false }; // the last check found the microphone off
 const chain = { current: Promise.resolve() }; // recorder operations, one at a time
 const onStatus = { current: null };
 
+const readClock = () => ({ wall: Date.now(), steady: performance.now(), offset: new Date().getTimezoneOffset() });
 const serial = (fn) => (chain.current = chain.current.then(fn, fn));
 const recordingName = () => rec.current?.prefix && partName(rec.current.prefix, rec.current.part);
 
@@ -72,15 +73,16 @@ const theRecorder = () => {
 };
 
 // What any open screen shows of all this. recording: copy of rec.current.
-let shown = { recording: null, waiting: [], sending: false, sent: [], errors: {}, notice: null };
+let shown = { recording: null, waiting: [], sending: false, sent: [], errors: {}, notice: null, full: false };
 const screens = new Set();
 const onShow = (f) => { screens.add(f); return () => screens.delete(f); };
 const show = (change) => { shown = { ...shown, ...change }; screens.forEach((f) => f()); };
 const setNotice = (notice) => show({ notice });
-const refresh = () => show({ waiting: queued(pairingRef.current), recording: rec.current && { ...rec.current } });
+const isFull = () => { try { return nearlyFull(Paths.availableDiskSpace); } catch { return false; } };
+const refresh = () => show({ waiting: queued(pairingRef.current), recording: rec.current && { ...rec.current }, full: isFull() });
 
 export default function App() {
-  const { recording, waiting, sending, sent, errors, notice } = useSyncExternalStore(onShow, () => shown);
+  const { recording, waiting, sending, sent, errors, notice, full } = useSyncExternalStore(onShow, () => shown);
   const [pairing, setPairing] = useState(pairingRef.current);
   const [scanning, setScanning] = useState(false);
   const [ai, setAi] = useState(false); // "Mon IA" is open
@@ -178,7 +180,7 @@ export default function App() {
   // New recording = new start time and part 1: the transcriber dates parts from that time.
   const startRecording = async () => {
     const start = new Date(), before = rec.current;
-    rec.current = { prefix: recordingPrefix(start), startMs: start.getTime(), part: 1, queue: queueDir(pairingRef.current), account: accountKey(pairingRef.current) };
+    rec.current = { prefix: recordingPrefix(start), startMs: start.getTime(), clock: readClock(), part: 1, queue: queueDir(pairingRef.current), account: accountKey(pairingRef.current) };
     try { await startPart(); } catch (e) { rec.current = before; throw e; }
     setNotice(null);
     refresh();
@@ -219,8 +221,9 @@ export default function App() {
         setNotice('Arrêté depuis la notification.');
       }
       if (todo === 'next') {
-        r.part += 1;
-        try { await startPart(); } catch { rec.current = { since: Date.now() }; setNotice(null); }
+        const moved = clockMoved(r.clock, readClock());
+        if (!moved) r.part += 1;
+        try { await (moved ? startRecording() : startPart()); } catch { rec.current = { since: Date.now() }; setNotice(null); }
       }
       refresh();
       upload();
@@ -427,9 +430,10 @@ export default function App() {
             </Press>
             <Text style={s.hint}>{cut
               ? 'BigBro réessaie. Garde l’appli ouverte pour reprendre plus vite.'
-              : recording ? `Partie ${recording.part} en cours. Tu peux verrouiller l'écran.`
+              : recording ? `Partie ${recording.part} en cours. ${GO_ON}`
               : "Envoyé à ton PC toutes les 15 minutes, même écran verrouillé."}</Text>
           </View>
+          {full && <Text style={s.notice}>Presque plus de place sur ce téléphone.</Text>}
           {erasable && <Button quiet erase label="Effacer les 15 dernières minutes" onPress={onErasePress} style={s.center} />}
           {notice && <Text style={s.notice}>{notice}</Text>}
 
@@ -469,6 +473,7 @@ export default function App() {
 const partLabel = (n) => `${n.slice(11, 16).replace('-', ':')}, partie ${n.slice(20).replace('.m4a', '')}`;
 
 const TITLES = { projects: 'Projets', todo: 'À faire', record: 'Enregistrer', activity: 'Journées', people: 'Personnes' };
+const GO_ON = Platform.OS === 'android' ? 'Tu peux fermer l’appli, ça continue.' : 'Tu peux verrouiller l’écran, mais ne ferme pas l’appli.';
 const SENT_SHOWN = 5;
 const PROFILE = require('./assets/icons/profile.png');
 const ICONS = { // idle, active
