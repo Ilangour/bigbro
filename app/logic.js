@@ -250,7 +250,8 @@ const entries = (p) => [
   ...p.theirs.map((x) => entry(p, x, x.from === '?' ? awaitedFrom(x) : `Attendu ${/^[aeiouhàâéèêëîïôù]/i.test(x.from) ? 'd’' : 'de '}${x.from}`, x.what, '', 'Attendu')),
   ...p.decisions.map((x) => entry(p, x, x.lean ? 'Pas encore tranché' : 'Décision', x.text)),
   ...(p.done ?? []).filter((x) => x.by === 'ai').map((x) => entry(p, x, 'Fini d’après ce qui a été dit', x.what, x.at)),
-  ...(p.refused ?? []).filter((x) => x.by === 'ai').map((x) => entry(p, x, 'Enlevé, remplacé par autre chose', x.what, x.at)),
+  // 'Enlevé,' with its comma: what the boards already seen hold, from the first wording.
+  ...(p.refused ?? []).filter((x) => x.by === 'ai').map((x) => entry(p, x, 'Enlevé d’après ce qui a été dit', x.what, x.at, 'Enlevé,')),
 ];
 // The mark of a finished task once put back: the person knows it, it is not news.
 export const openMark = (p, x) => entry(p, x, x.from ? 'Attendu' : 'À faire', x.what).mark;

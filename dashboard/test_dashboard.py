@@ -1,4 +1,4 @@
-import tempfile
+import copy, tempfile
 from pathlib import Path
 
 import dashboard
@@ -137,6 +137,8 @@ b = {"updated": "", "projects": []}
 assert apply(b, EMPTY | {"todo": [{"project": "autre", "what": "x", "since": TODAY, "due": None}], "discussions": [talk(project="autre")]}, "", TODAY) == []
 assert [(p["id"], len(p["mine"]), len(p["episodes"])) for p in b["projects"]] == [("autre", 1, 1)]
 
+view = dashboard.view
+
 # Dates and sources: what does not hold is dropped, never the entry
 src = lambda text, day=TODAY: {"date": day, "time": "09:12:00", "text": text}
 task = lambda what, **k: {"project": "stock", "what": what, "since": TODAY, "due": None, "due_on": None, "source": None} | k
@@ -175,13 +177,90 @@ back_again = [ticked | {"to": "open", "seen": f"{TODAY}T23:59:59"}]  # closed by
 assert moves(move(todo, due_on="2026-12-31"), acts=back_again) == [] and dashboard.view(b, back_again)["projects"][0]["mine"][0]["due_on"] == "2026-12-31"
 assert apply(b, {k: v for k, v in EMPTY.items() if k != "changed"}, "", TODAY) == []  # the answer of an older prompt
 
+# A decision replaces another: the old one goes inside it, the latest first.
+DAYS = ("2026-12-22", "2026-12-23", TODAY, "2026-12-25")
+all_day = "\n\n".join(f"## {day}, 00:00 to 23:00\n" + "\n".join(f"[{h:02}:00:00] Mia : on décide" for h in range(24)) for day in DAYS)
+
+
+def chosen(text, day, hour=None, replaces=None, lean=False, **k):
+    source = None if hour is None else {"date": day, "time": f"{hour:02}:00:00", "text": "on décide"}
+    return {"project": "stock", "replaces": replaces, "date": day, "text": text, "lean": lean, "source": source} | k
+
+
+def choose(b, *decisions, **more):
+    return apply(b, EMPTY | {"decisions": [*decisions]} | more, all_day, "2026-12-26")
+
+
+ids_of = lambda b: {x["text"]: x["id"] for q in b["projects"] for x in q["decisions"]}
+held = lambda b: [(x["text"], [y["text"] for y in x.get("before", [])]) for x in b["projects"][0]["decisions"]]
+
+
+def decided(*first, **k):
+    b = with_ids({"updated": "", "projects": [board()["projects"][0] | {"decisions": []}]})
+    assert choose(b, *first, **k) == []
+    return b
+
+
+b = decided(chosen("A", DAYS[0], 9))
+old = copy.deepcopy(b["projects"][0]["decisions"][0])
+assert choose(b, chosen("B", DAYS[1], 9, old["id"])) == [] and b["projects"][0]["decisions"][0]["before"] == [old]  # whole
+assert choose(b, chosen("C", TODAY, 9, ids_of(b)["B"])) == [] and held(b) == [("C", ["B", "A"])]
+assert not any("before" in y for y in b["projects"][0]["decisions"][0]["before"]) and "before" not in dashboard.digest(view(b, [])) and '"A"' not in dashboard.digest(view(b, []))
+assert dashboard.to_publish(view(b, []))["projects"][0]["decisions"] == b["projects"][0]["decisions"]
+# Said again in a part received late: a repeat. Said later: back to it, for real
+for late in (chosen("a", DAYS[0], 9), chosen("B", TODAY, 8), chosen("A", TODAY, 9), chosen("A", TODAY), chosen("A", DAYS[1], replaces=ids_of(b)["C"])):
+    assert choose(b, late) == [f"repeat {late['text']!r}"] and held(b) == [("C", ["B", "A"])], late
+assert choose(b, chosen("A", TODAY, 10, ids_of(b)["C"])) == [] and held(b) == [("A", ["C", "B", "A"])]
+b = decided(chosen("A", DAYS[0]))
+assert choose(b, chosen("B", DAYS[1], replaces=ids_of(b)["A"])) == choose(b, chosen("A", TODAY, replaces=ids_of(b)["B"])) == [] and held(b) == [("A", ["B", "A"])]
+# The new one is refused: the old one stays
+b = decided(chosen("A", DAYS[1], 9), chosen("Z", DAYS[1], 9))
+a, still = ids_of(b)["A"], repr(b)
+for wrong in (chosen("B", "2026-02-31", replaces=a), chosen("B", "2027-01-01", replaces=a), chosen("B", TODAY, 9, a, project="nope"), chosen("z", TODAY, 9, a), chosen("A", TODAY, 9, a)):
+    assert len(choose(b, wrong)) == 1 and repr(b) == still, wrong
+# Added, but it replaces nothing: said before the old one, unknown, not a decision, only leaning
+for new, *first in ((chosen("B", DAYS[1], 8), chosen("A", DAYS[1], 9)), (chosen("B", DAYS[0]), chosen("A", DAYS[1], 9)), (chosen("B", DAYS[0], 9), chosen("A", DAYS[1])),
+                    (chosen("B", TODAY, 9, "d999"), chosen("A", DAYS[1], 9)), (chosen("B", TODAY, 9, "t1"), chosen("A", DAYS[1], 9)), (chosen("B", TODAY, 9, lean=True), chosen("A", DAYS[1], 9))):
+    b = decided(*first)
+    new["replaces"] = new["replaces"] or ids_of(b)["A"]
+    assert choose(b, new) == [f"replace {new['replaces']!r}"] and held(b) == [("B", []), ("A", [])], new
+# The same day without an hour: nobody knows, Claude is believed. A leaning one gives way to both kinds, also when it is settled in the same answer
+for old, new, more in ((chosen("A", TODAY, 9), chosen("B", TODAY), ()), (chosen("A", TODAY, lean=True), chosen("B", TODAY, 9, lean=True), ()), (chosen("A", TODAY, 9, lean=True), chosen("B", TODAY, 10), ("A",))):
+    b = decided(old)
+    assert choose(b, new | {"replaces": ids_of(b)["A"]}, settled=[ids_of(b)[x] for x in more]) == [] and held(b) == [("B", ["A"])]
+b = decided(chosen("A", TODAY, 9, lean=True))
+assert choose(b, chosen("B", TODAY, 10, ids_of(b)["A"], lean=True), settled=[ids_of(b)["A"]]) == [f"replace {ids_of(b)['A']!r}"] and held(b) == [("B", []), ("A", [])]
+# In another project; twice in one answer: the first one replaces
+b = decided(chosen("A", DAYS[1], 9))
+a = ids_of(b)["A"]
+assert choose(b, chosen("B", TODAY, 9, a, project="autre")) == [f"replace {a!r}"] and set(ids_of(b)) == {"A", "B"}
+assert choose(b, chosen("C", TODAY, 9, a), chosen("D", TODAY, 9, a)) == [f"replace {a!r}"] and held(b) == [("D", []), ("C", ["A"])]
+assert choose(b, {k: v for k, v in chosen("E", TODAY, 9).items() if k != "replaces"}) == []  # the answer of an older prompt
+
 # Who is awaited: only a name goes among the people
 b = board()
 r = apply(b, EMPTY | {"awaited": [task("a", who="Mia", named=True), task("b", who="Fournisseur de pneus", named=False), task("c", who="?", named=False), task("d", who="", named=True), task("e", who="Hugo")]}, "", TODAY)
 p = b["projects"][0]
 assert r == [] and p["people"] == ["Mia", "Hugo"] and {x["what"]: (x["from"], x.get("role")) for x in p["theirs"][:5]} == {
     "a": ("Mia", None), "b": ("Fournisseur de pneus", True), "c": ("?", True), "d": ("?", True), "e": ("Hugo", None)}
-p["people"].append("?")  # written by an older version
+# Then the answer tells who: with or without a date, which stays as it was. A named person, a role, a task to do: never
+e, d, room, role, mia = p["theirs"][:5]
+now = "## 2026-12-24, 09:00 to 09:15\n[09:12:00] Mia : le devis part"
+room |= {"due": "mardi", "due_on": "2026-12-29", "source": src("le devis part")}
+known = lambda i, who, **k: apply(b, EMPTY | {"changed": [move(i, who=who, **k)]}, now, TODAY)
+assert room["what"] == "c" and [known(room["id"], who) for who in (None, " ", "?")] == [[f"change {room['id']!r}, no date"]] * 3 and room["from"] == "?"
+assert known(room["id"], " Inès ") == [] and p["people"] == ["Mia", "Hugo", "Inès"]
+assert room == {"from": "Inès", "what": "c", "since": TODAY, "id": room["id"], "due": "mardi", "due_on": "2026-12-29", "source": src("le devis part")}
+for i in (room["id"], role["id"], mia["id"], p["mine"][0]["id"]):
+    assert known(i, "Zoé") == [f"change {i!r}, no date"] and "Zoé" not in json.dumps(p, ensure_ascii=False)
+for x, name_after in ((d, "Léa"), (mia, "Mia")):
+    assert known(x["id"], "Léa", due_on="2026-12-30") == [] and (x["from"], x["due_on"]) == (name_after, "2026-12-30")
+# What the person decided on that task while nobody was known still holds, and a task they closed is left alone
+b["projects"][0]["theirs"].append(asked_one := {"from": "?", "role": True, "what": "Réserver la salle", "since": TODAY, "id": "w70"})
+gone = {"id": "act1", "at": f"{TODAY}T10:00:00+01:00", "set": "state", "project": "stock", "entry": "w70", "text": "Réserver la salle", "source": None, "to": "refused"}
+assert apply(b, EMPTY | {"changed": [move("w70", who="Zoé")]}, now, TODAY, [gone]) == ["change 'w70'"] and asked_one["from"] == "?"
+assert known("w70", "Inès") == [] and view(b, [gone])["projects"][0]["refused"][0]["from"] == "Inès" and "Réserver la salle" not in str(view(b, [gone])["projects"][0]["theirs"])
+p["people"][:] = ["Mia", "Hugo", "?"]  # "?" written by an older version
 assert dashboard.view(b, [])["projects"][0]["people"] == ["Mia", "Hugo"]
 
 # Whole runs, with a stub instead of Claude
@@ -274,9 +353,7 @@ for name in ("retry.json", "unreadable.json"):  # cut by a power loss: as if abs
 assert attempts(2) == [0]
 
 # --- What the person decides -------------------------------------------------------------------
-import copy, random, shutil
-view = dashboard.view
-
+import random, shutil
 
 def act(i, at, to="done", what="Envoyer le devis à Mia", entry="t1", source=None, project="shop"):
     return {"id": f"act{i}", "at": f"{at}+01:00", "set": "state", "project": project, "entry": entry, "text": what, "source": source, "to": to}
@@ -514,6 +591,7 @@ def reader(request, account):
                     "awaited": [task("x", project="shop", who=w, since="2026-12-26") for w in ("Zelda", "Mya") if w in new]}, {}
 
 
+REAL_MAX = dashboard.MAX_CHARS
 dashboard.ask, dashboard.MAX_CHARS = reader, 1  # one batch per part
 run()
 at_first = {x["what"]: x for x in shown()["projects"][0]["mine"]}
@@ -705,7 +783,7 @@ for i, (a, b, now) in enumerate([("Mya", "Mai", "Mai"), ("Mai", "Mia", "Mia"), (
 assert not any(w in log() for w in ("Zelda", "Zoé", "Zora"))
 
 # --- Erased at once, and repaired after a power loss -------------------------------------------
-import errno, itertools
+import errno, itertools, re
 os.fsync = lambda fd: None  # hundreds of boards: 30 s of waiting for the disk, for nothing here
 W4 = ["cafetière", "divorce", "devis", "radiateur"]
 STEMS = [f"2026-12-26_09-00-00 {i}" for i in (1, 2, 3, 4)]
@@ -794,7 +872,7 @@ Path.glob = plain_glob
 
 # Erased during the call: nothing of the answer is used, the rest of the batch comes with the next run
 fill(1)
-dashboard.MAX_CHARS = 120_000
+dashboard.MAX_CHARS = REAL_MAX
 part(1), part(2)
 before = public.read_text()
 
@@ -815,6 +893,38 @@ part(3)
 dashboard.ask = lambda r, a: (request("2026-12-26_12-00-00 1", file="erase-9.json"), writer(r, a))[1]
 run()
 assert "radiateur" in tasks_shown() and len(asked) == 3
+# After the PC was off for 2 hours: small requests, or conversations are lost. The third one fails: the first two stand
+start()
+dashboard.save(home / "dashboard.json", {"updated": "", "projects": [raw["projects"][0] | {"mine": [], "theirs": [], "done": [], "episodes": []}]})
+sizes, broken = [], True
+hours = lambda text: re.findall(r"^## \S+ (\S+) to", text, re.M)
+
+
+def long_ago(i, length):
+    at = dashboard.datetime(2026, 12, 26, 8) + dashboard.timedelta(minutes=15 * i)
+    transcript(f"p{i}.json", json.dumps({"started_at": at.isoformat(), "audio_seconds": 900, "segments": [{"start": 0, "speaker": "Mia", "text": "x" * (length - 17)}]}))
+
+
+def talks(request, account):
+    clock[0] += 5
+    new = hours(request.split("<new_transcript>")[1])
+    sizes.append(len(new))
+    if broken and len(sizes) == 3:
+        raise SystemExit("Claude Code failed")
+    return EMPTY | {"discussions": [talk(project="shop", date="2026-12-26", start=h, end=h, title=h) for h in new]}, {}
+
+
+dashboard.ask = talks
+[long_ago(i, 14_800) for i in range(8)]
+run()
+starts = lambda: [e["start"] for e in shown()["projects"][0]["episodes"]]
+assert sizes == [2, 2, 2] and starts() == ["08:00", "08:15", "08:30", "08:45"] and seen_now() == [f"p{i}.json" for i in range(4)]
+broken = False
+later_runs()
+assert sizes == [2, 2, 2, 2, 2] and len(starts()) == 8 and len(seen_now()) == 8
+long_ago(8, 1000), long_ago(9, 40_000), long_ago(10, 1000)  # a part above the limit goes alone
+run()
+assert sizes[5:] == [1, 1, 1] and len(starts()) == 11
 # Asked between two batches of one run: the second one is not sent
 fill(0)
 part(0), part(1)
@@ -875,6 +985,21 @@ later_runs()
 (home / "dashboard.json").write_text("")
 later_runs()
 assert shown()["projects"][0]["id"] == "shop" and asked == []
+# The part that held a new decision is erased: the one it had replaced is back, as it was
+fill(0)
+dashboard.ask = lambda r, a: (writer(r, a), (EMPTY | {"decisions": [chosen(f"Prendre le {w}", "2026-12-26", project="shop", replaces=now_shown[0]["id"] if now_shown else None)
+                                                                    for w in W4[:2] if w in r.split("<new_transcript>")[1]]}, {}))[1]
+now_shown = []
+part(0)
+run()
+now_shown = shown()["projects"][0]["decisions"]
+part(1)
+run()
+assert [(x["text"], x["before"]) for x in shown()["projects"][0]["decisions"]] == [("Prendre le divorce", now_shown)]
+request(STEMS[1])
+later_runs()
+assert shown()["projects"][0]["decisions"] == now_shown and not written("divorce")
+dashboard.ask = writer
 # The first day: nothing read yet, or one batch on an empty board
 for count in (0, 1):
     fill(0)
@@ -1017,7 +1142,7 @@ def second(case, k=None):
     send(*({"id": f"name-{i}", "at": "2026-12-26T11:00:00+01:00", "set": "name", "from": f"Monsieur {W4[i]}", "to": to} for i, to in ((1, "Paul"), (2, "Jean"))),
          act(5, "2026-12-26T11:00:00", "done", "Penser au devis", ids["Penser au devis"], {"date": "2026-12-26", "time": "09:32:00"}))
     run()
-    dashboard.MAX_CHARS = 120_000
+    dashboard.MAX_CHARS = REAL_MAX
     request(STEMS[0])
 
     def ask(r, a):
