@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt, looksLikeKey, accountId, accountName, deletedOn, partsToErase, daysTo, dueLabel, agenda, dueShort, saidLabel, snapshot, news, openMark, dueChoices, typedDay, awaitedFrom } from './logic.js';
+import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt, looksLikeKey, accountId, accountName, deletedOn, audioFate, olderAudios, leavingWithTheRest, givesTime, nextAudios, allAudios, keepAll, keepAudio, NO_CHOICE, partsToErase, daysTo, dueLabel, agenda, dueShort, saidLabel, snapshot, news, openMark, dueChoices, typedDay, awaitedFrom } from './logic.js';
 
 test('names match what the transcriber parses', () => {
   const prefix = recordingPrefix(new Date(2026, 11, 2, 9, 5, 7));
@@ -112,6 +112,48 @@ test('audio: when it is deleted, and what is not', () => {
   assert.equal(deletedOn({ ...audio, transcribed: null }, choice, now), null);
   assert.equal(deletedOn(audio, { ...choice, audio: 'keep' }, now), null);
   assert.equal(deletedOn(audio, { ...choice, since: new Date(now - h).toISOString() }, now), null);
+});
+
+test('audio: the PC says when it leaves', () => {
+  const now = Date.UTC(2026, 11, 25, 12), h = 36e5, choice = { audio: 'delete', since: null, keep: ['k'] };
+  const audio = { name: 'a', transcribed: now - 72 * h, leaves: now + 5 * h, empty: false };
+  assert.equal(deletedOn(audio, choice, now), 'dans 5 h');
+  assert.equal(deletedOn({ ...audio, leaves: now - 1 }, choice, now), 'd’un moment à l’autre');
+  assert.equal(deletedOn({ ...audio, leaves: null }, choice, now), 'dans 24 h'); // the choice has just changed
+  assert.equal(deletedOn(audio, { ...choice, audio: 'keep' }, now), null); // and here the other way
+  const older = { ...choice, since: new Date(now - h).toISOString() };
+  assert.deepEqual([
+    [audio, choice], [{ ...audio, name: 'k' }, choice], [{ ...audio, transcribed: null, leaves: null, empty: true }, choice],
+    [{ ...audio, transcribed: null, leaves: null }, choice], [audio, older], [audio, { ...choice, audio: 'keep' }],
+    [{ name: 'a', transcribed: now - 72 * h }, choice], // older PC
+  ].map(([a, s]) => audioFate(a, s, now)), ['supprimé dans 5 h', 'gardé', 'gardé, aucun mot écrit', 'gardé, pas de texte',
+    'gardé, plus ancien que ton choix', '', 'supprimé d’un moment à l’autre']);
+  assert.equal(givesTime([audio]), true);
+  assert.equal(givesTime([{ name: 'a', transcribed: now }]), false);
+});
+
+test('audio: those already there leave only if asked, and can stay', () => {
+  const now = Date.UTC(2026, 11, 25, 12), h = 36e5, names = (list) => list.map((a) => a.name);
+  const audios = [['old', 50], ['young', 2], ['ticked', 50]].map(([name, ago]) => ({ name, transcribed: now - ago * h, leaves: null, empty: false }));
+  audios.push({ name: 'empty', transcribed: null, leaves: null, empty: true });
+  const later = { name: 'later', transcribed: now + h, leaves: now + 25 * h, empty: false };
+  let s = nextAudios(audios, now)(keepAudio('ticked', true)(NO_CHOICE));
+  assert.ok(audios.every((a) => !deletedOn(a, s, now)) && deletedOn(later, s, now));
+  assert.deepEqual(names(olderAudios([...audios, later], s)), ['old', 'young']);
+  assert.deepEqual(names(leavingWithTheRest([...audios, later], s, now)), []);
+  s = allAudios(now)(s);
+  assert.equal(s.since, null);
+  assert.deepEqual(names(olderAudios([...audios, later], s)), []);
+  assert.deepEqual(names(leavingWithTheRest([...audios, later], s, now + 2 * h)), ['old', 'young']);
+  assert.deepEqual(names(leavingWithTheRest([later], s, now + 2 * h)), []); // they left: nothing more to keep
+  assert.deepEqual(names(leavingWithTheRest([...audios, later], { ...s, all: undefined }, now)), ['old']); // asked from an older app
+  s = nextAudios(audios, now - h * 90)(s); // the clock of the phone is late: still none of them
+  assert.ok(audios.every((a) => !deletedOn(a, s, now)));
+  // Applied to what another phone wrote: its ticks and what a newer app may add stay
+  const other = { audio: 'delete', since: null, keep: ['x'], more: 1 };
+  assert.deepEqual(keepAudio('y', true)(keepAudio('y', true)(other)), { ...other, keep: ['x', 'y'] });
+  assert.deepEqual(keepAudio('y', false)(other), other);
+  assert.deepEqual(keepAll(other), { ...other, audio: 'keep' });
 });
 
 test('erase the last 15 minutes: every part that holds some of them', () => {
