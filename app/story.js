@@ -99,9 +99,10 @@ export const talksOf = (board, date) => (board?.projects ?? [])
   .sort((x, y) => seconds(x.e.start) - seconds(y.e.start));
 
 // What was decided, and what there is to do, since that day: { decided, todo }, lists of { text, source }.
+// A decision replaced since (`before`, the latest first) stays on its day, which shows only its last word on the matter.
 export function bornOn(board, date) {
   const when = (x) => (x.source?.date === date && x.source.time ? seconds(x.source.time) : Infinity);
-  const pick = (list, day, text) => (board?.projects ?? []).flatMap((p) => (p[list] ?? []).filter((x) => day(x) === date && !x.lean))
+  const pick = (list, day, text) => (board?.projects ?? []).flatMap((p) => (p[list] ?? []).flatMap((x) => [x, ...(x.before ?? [])].find((y) => day(y) === date && !y.lean) ?? []))
     .sort((a, b) => (when(a) === when(b) ? 0 : when(a) - when(b))).map((x) => ({ text: x[text], source: x.source }));
   return { decided: pick('decisions', (d) => d.date, 'text'), todo: pick('mine', (t) => t.source?.date ?? t.since, 'what') };
 }

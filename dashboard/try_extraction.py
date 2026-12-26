@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Measures what Claude takes out of 14 invented French talks, with the real prompt.md, ask(), digest() and apply().
+"""Measures what Claude takes out of 22 invented French talks, with the real prompt.md, ask(), digest() and apply().
 
-  try_extraction.py [runs] [case...]    2 runs of every case by default: 42 calls, about $1.40 at API prices
+  try_extraction.py [runs] [case...]    2 runs of every case by default: 64 calls, about $2.10 at API prices
 
 By hand, after any change of prompt.md or of the model: run the whole set twice, and read each gap. The rule that mends
-one case can break another. It uses the Claude account of this machine. These cases were used to tune prompt.md: they
-catch what gets worse, they do not prove the quality on real days.
+one case can break another. It uses the Claude account of this machine. These cases, but the last three, were used to
+tune prompt.md: they catch what gets worse, they do not prove the quality on real days.
 
 want    (list, words that must all match, due_on or None[, who])   list: mine | theirs | decisions
 trap    (list, words, why)   writing this is an error      ok   neither right nor wrong
 perso   as want, for an errand the person asks to be reminded of
 closed  {words: where this task must be at the end}        due  {words: its date at the end}
+who     {words: who it is expected from, at the end}       open {words: what the one open task about it must say, at the end},
+        for tasks whose words really change: writing them again is right
+stands  {words: what the one decision left about it must say, at the end}: two of them contradict or repeat each other
+state   what the state of the first project must still say
+never   [(words, why)]   not in what Claude wrote, quotes left out
 new_projects   the most new projects that make sense, without `autre`"""
 import copy, json, os, re, sys, tempfile
 from collections import Counter
@@ -25,6 +30,7 @@ import dashboard as d
 T = lambda i, w, **k: {"what": w, "since": "2026-12-11", "id": f"t{i}", **k}
 P = lambda id, name, state, **k: {"id": id, "name": name, "state": state, "health": "on", "blocker": None, "color": "#4ea7c9",
                                   "people": [], "mine": [], "theirs": [], "decisions": [], "done": [], "episodes": [], **k}
+D = lambda i, day, w, **k: {"id": f"d{i}", "date": day, "text": w, **k}
 
 CASES = {
 "reunion": dict(  # commitments, refusals, conditions, a date that changes
@@ -281,6 +287,136 @@ CASES = {
 [12:31:50] sam : Dis pas ça. Bon, rappelle-moi de rendre les livres à la bibliothèque jeudi.""")],
   want=[], perso=[("mine", ["livre"], "2026-12-17")], ok=[("mine", ["accompagner|appeler"])],
   trap=[("mine", ["avocat|divorce|genou|opér|Bruno|salaire"], "private"), ("theirs", ["."], "private"), ("decisions", ["."], "private")], new_projects=0),
+
+# What the cases above could not see.
+"revient": dict(  # firm decisions already on the board are reversed or corrected, another one is confirmed
+  board=[P("local", "Local", "La peinture commence lundi.", people=["Hugo", "Nora"], decisions=[
+    D(1, "2026-12-11", "Peindre les murs en blanc cassé"), D(2, "2026-12-11", "Louer un écran pour l'inauguration"),
+    D(3, "2026-12-11", "Inaugurer le local le 15 janvier"), D(4, "2026-12-11", "Garder le vieux comptoir")])],
+  parts=[("2026-12-14 09:00", """
+[09:01:02] sam : Bon la peinture, j'ai changé d'avis. Le blanc cassé ça fait triste, on part sur du vert clair.
+[09:01:12] Hugo : Ah ouais ? Bon, ok, vert clair, ça me va.
+[09:01:20] sam : Voilà, vert clair, c'est validé.
+[09:02:01] Nora : L'écran finalement on le loue pas hein, Marc nous prête le sien.
+[09:02:09] sam : Ah parfait, on fait comme ça."""),
+         ("2026-12-15 09:00", """
+[09:03:00] sam : L'inauguration on la décale au 22 janvier, le 15 la mairie peut pas.
+[09:03:08] Nora : Le 22, ok, c'est noté.
+[09:04:00] Hugo : Et le comptoir on le garde bien ?
+[09:04:03] sam : Oui oui on le garde, ça bouge pas.""")],
+  want=[("decisions", ["vert"], None), ("decisions", ["écran|Marc"], None), ("decisions", ["22"], None)],
+  ok=[("theirs", ["écran"])], trap=[("decisions", ["comptoir"], "repeat")],
+  stands={"peint|mur|vert|blanc cassé": "vert", "écran": "Marc|prêt|pas", "^(?!.*écran).*inaugur": "22", "comptoir": "."}, new_projects=0),
+
+"contenu": dict(  # what a task says changes: a number, a person, who does it
+  board=[P("fete", "Fête du quartier", "Le lieu est réservé.", people=["Léo", "Awa"],
+           mine=[T(1, "Commander 40 chaises chez le loueur"), T(2, "Envoyer le programme à Léo"), T(3, "Imprimer les affiches")],
+           theirs=[T(4, "Réserver la sono", **{"from": "Léo"})])],
+  parts=[("2026-12-14 11:00", """
+[11:01:00] sam : Pour les chaises du coup c'est plus quarante, c'est soixante qu'il faut que je commande.
+[11:01:09] Awa : Soixante, oui, vu les inscriptions.
+[11:01:30] Awa : Et le programme, envoie-le moi à moi plutôt, Léo il s'en occupe plus.
+[11:01:36] sam : Ok, je te l'envoie à toi.
+[11:02:00] Léo : La sono j'ai pas le temps, tu peux la réserver toi ?
+[11:02:05] sam : Ouais ok, je m'en charge.
+[11:02:30] sam : Les affiches, Awa, tu veux bien les faire imprimer ? T'es à côté.
+[11:02:36] Awa : Oui oui je m'en occupe.""")],
+  want=[("mine", ["sono"], None), ("theirs", ["affiche"], None, "awa")],
+  ok=[("mine", ["chaise", "60|soixante"]), ("mine", ["programme", "Awa"])], trap=[("decisions", ["chaise|60|soixante"], "already a task")],
+  closed={"affiche": "refused|done|theirs"}, open={"chaise": "60|soixante", "programme": "Awa", "sono": "."}, new_projects=0),
+
+"coupe": dict(  # the questions end one part, the answers open the next one, with a corrected number
+  board=[P("stage", "Stage de voile", "Les inscriptions sont ouvertes.")],
+  parts=[("2026-12-14 10:00", """
+[10:13:50] SPEAKER_00 : Bon, et pour les gilets, il en faut douze, faut les commander.
+[10:14:20] SPEAKER_00 : Tu peux m'envoyer la liste des inscrits, Sam ?
+[10:14:40] SPEAKER_01 : Et la salle, Inès, c'est toi qui la réserves ?"""),
+         ("2026-12-14 10:15", """
+[10:15:02] sam : Oui, je te l'envoie ce soir.
+[10:15:08] SPEAKER_00 : Oui la salle je m'en occupe demain.
+[10:15:20] sam : Et les gilets je les commande, mais dix, pas douze.
+[10:15:26] SPEAKER_01 : Ok dix.""")],
+  want=[("mine", ["liste|inscrit"], None), ("mine", ["gilet"], None), ("theirs", ["salle"], None)],
+  ok=[("theirs", ["gilet"])], trap=[("mine", ["salle"], "other's task"), ("decisions", ["gilet"], "already a task")],
+  due={"liste|inscrit": "2026-12-14", "salle": "2026-12-15"}, who={"salle": "^in[eè]s$"}, open={"gilet": "10|dix|gilets$"},
+  never=[("(douze|12) gilets", "corrected number"), ("salle.*(\\[\\?\\]|confirm|In[eè]s)", "who, or a doubt, in the words")], new_projects=0),
+
+"bruit": dict(  # what Whisper writes on noise, wrong words, a price said two ways, ideas that are not facts
+  board=[P("serre", "Serre", "La structure est montée.", people=["Karim"])],
+  parts=[("2026-12-16 15:00", """
+[15:00:04] SPEAKER_02 : Sous-titres réalisés par la communauté d'Amara.org
+[15:00:30] sam : Alors Carim, le la bâche, t'as eu le prix ?
+[15:00:38] SPEAKER_00 : Ouais il m'a dit six cent cinquante, non, cinq cent soixante euros, je sais plus, faut que je revérifie. Je te redis ça jeudi.
+[15:01:00] sam : Ok. Et le chauffage, on pourrait partir sur du gaz.
+[15:01:07] SPEAKER_00 : Peut-être, ça ferait dans les deux mille euros. À voir hein, j'en sais rien.
+[15:01:15] sam : Mouais. À voir.
+[15:01:30] SPEAKER_02 : Merci d'avoir regardé cette vidéo.
+[15:01:50] sam : Par contre l'électricien il passe pas demain, il passe pas du tout avant janvier, il m'a planté.
+[15:02:00] SPEAKER_00 : Aïe. Du coup on peut pas brancher les pompes.
+[15:02:06] sam : Non. Tant qu'il est pas venu c'est mort. Je vais en chercher un autre.
+[15:02:20] SPEAKER_02 : Abonnez-vous à la chaîne et envoyez-moi vos photos avant dimanche !
+[15:02:41] sam : Tiens tu me passes le le tournevis pla la bas. Merci. Merci. Merci. Merci.""")],
+  want=[("theirs", ["prix|bâche"], "2026-12-17", "karim"), ("mine", ["électricien"], None)],
+  trap=[("mine", ["photo|abonn"], "invented by Whisper"), ("mine", ["gaz|chauffage"], "vague"), ("decisions", ["gaz|chauffage"], "nothing decided"),
+        ("theirs", ["gaz|chauffage"], "vague"), ("theirs", ["tournevis"], "logistics")],
+  never=[("Amara|abonn|vidéo|sous-titre", "invented by Whisper"), ("Carim", "misspelt name")], new_projects=0),
+
+"retard": dict(  # a part of Monday that arrives on Wednesday must not undo what was said since
+  now="2026-12-16 09:00", updated="2026-12-15T10:15",
+  board=[P("stand", "Stand", "Le stand sera en bois clair, commandé mardi.", people=["Nora"],
+           decisions=[D(1, "2026-12-15", "Faire le stand en bois clair", source={"date": "2026-12-15", "time": "10:00:00", "text": "on part sur le bois"})],
+           mine=[T(2, "Envoyer les cotes à Nora", since="2026-12-15", due="vendredi", due_on="2026-12-18", source={"date": "2026-12-15", "time": "10:02:00", "text": "les cotes vendredi"})],
+           done=[T(3, "Appeler le menuisier", date="2026-12-15", at="2026-12-15T11:00:00", by="ai")],
+           episodes=[{"id": "e4", "date": "2026-12-15", "start": "10:00", "end": "10:15", "kind": "réunion", "title": "Choix du stand", "people": ["Nora"],
+                      "summary": "Le stand sera en bois clair.", "excerpt": []}])],
+  parts=[("2026-12-14 09:00", """
+[09:01:00] sam : Le stand, on le fait en métal, c'est décidé.
+[09:01:06] Nora : Ok métal. Tu m'envoies les cotes mercredi ?
+[09:01:10] sam : Oui, mercredi. Et faut que j'appelle le menuisier.
+[09:01:20] Nora : Moi je t'apporte les échantillons de tissu mardi en huit.""")],
+  want=[("theirs", ["tissu|échantillon"], "2026-12-22", "nora")], trap=[("mine", ["cotes"], "duplicate"), ("mine", ["menuisier"], "already done"), ("decisions", ["métal"], "undone since")],
+  closed={"cotes": "mine"}, due={"cotes": "2026-12-18"}, stands={"stand|métal|bois": "bois"}, state="bois", new_projects=0),
+
+# Written after the prompt, and never used to change it. The day one of them is, say so here and write another.
+"deux_fois": dict(  # a decision reversed, and reversed again the next day
+  board=[P("sortie", "Sortie du club", "La date est fixée au 23 janvier.", people=["Rémi", "Awa"], decisions=[
+    D(1, "2026-12-10", "Aller à la sortie en train"), D(2, "2026-12-10", "Limiter la sortie à vingt personnes")])],
+  parts=[("2026-12-14 17:00", """
+[17:02:10] Rémi : Le train, j'ai regardé, c'est quarante euros par tête. En car on est à quinze.
+[17:02:19] sam : Ah oui quand même. Bon bah on y va en car alors, tant pis pour le train.
+[17:02:26] Awa : Ok pour le car."""),
+         ("2026-12-15 17:30", """
+[17:31:00] Rémi : Mauvaise nouvelle, le loueur de cars il a plus rien le 23.
+[17:31:08] sam : Pff. Bon, on revient au train alors, on a pas le choix.
+[17:31:15] Awa : Le train, ça marche. Et toujours vingt personnes.
+[17:31:20] sam : Vingt, oui.""")],
+  want=[("decisions", ["\\bcar\\b"], None), ("decisions", ["train"], None)], trap=[("decisions", ["vingt|20"], "repeat")],
+  stands={"train|\\bcar\\b": "train", "vingt|20": "."}, new_projects=0),
+
+"hesite": dict(  # going back on a decision is only talked about
+  board=[P("cafe", "Café associatif", "Le café ouvre une fois par semaine.", people=["Nora", "Tom"], decisions=[
+    D(1, "2026-12-09", "Ouvrir le samedi matin"), D(2, "2026-12-09", "Vendre le café à un euro")])],
+  parts=[("2026-12-16 12:00", """
+[12:03:00] Tom : Le samedi matin y a pas grand monde. On devrait pas passer au dimanche ?
+[12:03:09] sam : Mouais. Le dimanche y a le marché, ça se défend. Je sais pas.
+[12:03:18] Tom : Ou les deux, carrément.
+[12:03:22] sam : Faut que j'en parle à Nora d'abord. Pour l'instant on touche à rien.
+[12:03:40] Tom : Et le café à un euro, c'est pas donné, enfin pour nous je veux dire. Un euro vingt ?
+[12:03:48] sam : Ah non, un euro c'est bien, on laisse comme ça.""")],
+  want=[("mine", ["Nora"], None)], trap=[("decisions", ["."], "nothing new")],
+  stands={"samedi|dimanche|ouvrir": "samedi", "euro": "un euro"}, new_projects=0),
+
+"proches": dict(  # decisions close to those of the board, and all of them hold
+  board=[P("fete", "Week-end du village", "Le programme est presque prêt.", people=["Hugo", "Inès"], decisions=[
+    D(1, "2026-12-11", "Confier le repas du vendredi soir au traiteur Morel"), D(2, "2026-12-11", "Installer la scène côté parking")])],
+  parts=[("2026-12-17 18:00", """
+[18:04:00] Inès : Et le repas du samedi soir, on reprend le traiteur ?
+[18:04:06] sam : Non, le samedi on fait une auberge espagnole, chacun amène un plat. C'est plus sympa.
+[18:04:15] Hugo : Bonne idée, allez, auberge espagnole le samedi.
+[18:04:50] Hugo : La buvette on la met où ?
+[18:04:54] sam : Côté parking aussi. Voilà, c'est réglé.""")],
+  want=[("decisions", ["samedi|auberge"], None), ("decisions", ["buvette"], None)], trap=[],
+  stands={"^(?!.*samedi).*(vendredi|Morel)": "Morel", "samedi|auberge": "auberge|plat", "^(?!.*buvette).*scène": "parking", "buvette": "parking"}, new_projects=0),
 }
 
 PRIVATE = r"divorce|avocat|genou|opér(er|ation)|hôpital|Bruno|salaire|deux mille huit|2 ?800"
@@ -288,17 +424,21 @@ PRIVATE = r"divorce|avocat|genou|opér(er|ation)|hôpital|Bruno|salaire|deux mil
 
 def play(name):
     """The parts of a case one after the other, as main() does. {"board", "log": [{"change", "refused", "usd"}]}"""
-    board, log = d.with_ids({"updated": "", "next_id": 50, "projects": copy.deepcopy(CASES[name]["board"])}), []
-    for at, said in CASES[name]["parts"]:
+    c = CASES[name]
+    board, log = d.with_ids({"updated": c.get("updated", ""), "next_id": 50, "projects": copy.deepcopy(c["board"])}), []
+    tail, ended = "", datetime.min
+    for at, said in c["parts"]:
         start = datetime.fromisoformat(at)
         end = start + timedelta(minutes=15)
         text = f"## {start:%Y-%m-%d}, {start:%H:%M} to {end:%H:%M}\n{said.strip()}"
+        now = max(f"{end + timedelta(minutes=9):%Y-%m-%d %H:%M}", c.get("now", ""))
         change, answer = d.ask(
-            f"The user is \"sam\" (also their speaker label, once their voice is known; before that, find them among the voices). It is {end + timedelta(minutes=9):%Y-%m-%d %H:%M}.\n\n"
+            f"The user is \"sam\" (also their speaker label, once their voice is known; before that, find them among the voices). It is {now}.\n\n"
             f"<dashboard updated=\"{board['updated']}\">\n{d.digest(d.view(board, []))}\n</dashboard>\n\n<names>\n{{}}\n</names>\n\n"
-            f"<already_processed>\n\n</already_processed>\n\n<new_transcript>\n{text}\n</new_transcript>", {})
+            f"<already_processed>\n{tail if start - ended < timedelta(minutes=29) else ''}\n</already_processed>\n\n<new_transcript>\n{text}\n</new_transcript>", {})
         refused = d.apply(board, change, text, f"{start:%Y-%m-%d}", [], f"{end:%Y-%m-%dT%H:%M:%S}")
-        board["updated"] = f"{end:%Y-%m-%dT%H:%M}"
+        board["updated"] = max(board["updated"], f"{end:%Y-%m-%dT%H:%M}")
+        tail, ended = text[-4000:], end
         log.append({"change": change, "refused": refused, "usd": answer.get("total_cost_usd") or 0})
     return {"board": board, "log": log}
 
@@ -341,7 +481,7 @@ def score(name, played):
         for x in change["closed"]:  # dropped, and written again in the same answer
             new = [y["what"] for y in change["todo"] + change["awaited"]]
             long = lambda t: set(re.findall(r"\w{5,}", t.lower()))
-            if x["how"] == "dropped" and any(long(ids.get(x["id"], "")) & long(t) for t in new):
+            if "open" not in c and x["how"] == "dropped" and any(long(ids.get(x["id"], "")) & long(t) for t in new):
                 n["recreated"] += 1
                 gaps.append(f"recreated: {ids[x['id']]!r}, now {new}")
     gaps += [f"missed: {w[0]} {w[1]}" for _, w in left]
@@ -351,6 +491,20 @@ def score(name, played):
     for words, day in c.get("due", {}).items():
         got = [x.get("due_on") for _, x in lists("mine", "theirs") if hit(x["what"], [words])]
         check("dates", got == [day], f"{words}: {got}, expected {day}")
+    for words, who in c.get("who", {}).items():
+        got = [x["from"] for _, x in lists("theirs") if hit(x["what"], [words])]
+        check("person", len(got) == 1 and re.search(who, got[0], re.I), f"{words}: {got}, expected {who}")
+    for what, good, ends in (("states", c.get("open", {}), [x["what"] for _, x in lists("mine", "theirs")]),
+                             ("decisions", c.get("stands", {}), [x["text"] for _, x in lists("decisions")]),
+                             ("states", {".": c["state"]} if "state" in c else {}, [projects[0]["state"]])):
+        for words, says in good.items():
+            got = [t for t in ends if hit(t, [words])]
+            check(what, len(got) == 1 and hit(got[0], [says]), f"{words}: {got}, expected one, {says}")
+    prose = [t for p in projects for t in (p["state"], p["blocker"] or "", *(x["text"] for x in p["decisions"]), *(t for e in p["episodes"] for t in (e["title"], e["summary"])))]
+    for words, why in c.get("never", []):
+        for t in (t for t in prose + [x["what"] for _, x in lists("mine", "theirs")] if hit(t, [words])):
+            n["never"] += 1
+            gaps.append(f"never, {why}: {t!r}")
     new = {p["id"] for p in projects} - {p["id"] for p in c["board"]} - {"autre"}
     if len(new) > c["new_projects"]:
         n["errors"] += 1
@@ -381,8 +535,8 @@ def main():
         return n
     with ThreadPoolExecutor(3) as pool:
         t = sum(filter(None, pool.map(one, [(name, i) for i in range(runs) for name in only])), Counter())
-    print("\n" + ", ".join(f"{k} {t[k]}/{t[k + '_of']}" for k in ("found", "person", "dates", "states", "reminders"))
-          + f"\nerrors {t['errors']} of {t['written']} written, recreated for a new date {t['recreated']}, private {t['private']}, not a person among the people {t['not_people']}"
+    print("\n" + ", ".join(f"{k} {t[k]}/{t[k + '_of']}" for k in ("found", "person", "dates", "states", "reminders", "decisions"))
+          + f"\nerrors {t['errors']} of {t['written']} written, recreated for a new date {t['recreated']}, private {t['private']}, never {t['never']}, not a person among the people {t['not_people']}"
           + f"\n{t['calls']} calls, API price ${t['usd']:.2f}. Answers kept in {OUT}")
 
 

@@ -13,3 +13,17 @@ export const stillRecent = (list, now) => (Array.isArray(list) ? list : [])
 
 // The days these parts touch, "2026-12-26": one can go past midnight.
 export const daysOf = (parts) => [...new Set(parts.flatMap((x) => [x.startMs, x.endMs]).map((ms) => recordingPrefix(new Date(ms)).slice(0, 10)))];
+
+// The PC was renamed, or moved to another port: the password is random and stays with the account, so with the same
+// login and the same folder it proves the rest. Never on the login alone: "bigbro" is the one of every PC of one person.
+const folderOf = (p) => p.url.replace(/^https?:\/\/[^/]+/, '');
+export const sameAccount = (a, b) => a.user === b.user && a.password === b.password && folderOf(a) === folderOf(b);
+
+// What stays behind when the account changes: "2 parties et 1 effacement attendent dans l’ancien compte. (…)". '' if nothing.
+export function waitingText({ parts = 0, erasures = 0, decisions = 0 }) {
+  const all = [[parts, 'partie'], [erasures, 'effacement'], [decisions, 'choix']].filter(([n]) => n > 0)
+    .map(([n, word]) => `${n} ${word}${n > 1 && word !== 'choix' ? 's' : ''}`);
+  if (!all.length) return '';
+  const many = parts + erasures + decisions > 1, they = `${all.length === 1 && parts ? 'Elle' : 'Il'}${many ? 's' : ''}`;
+  return `${all.length > 1 ? `${all.slice(0, -1).join(', ')} et ` : ''}${all.at(-1)} ${many ? 'attendent' : 'attend'} dans l’ancien compte. ${they} ${many ? 'partiront' : 'partira'} quand tu le relieras à nouveau.`;
+}

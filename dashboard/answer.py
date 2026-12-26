@@ -12,7 +12,7 @@ text: a date line, then "speaker : words" lines, as the search returns them. Wri
 
 Claude only gives line numbers: the lines shown are copied from the passages here, so a quote cannot be
 invented. It runs as for the dashboard (dashboard.py): the account of this owner, no tools, only text."""
-import json, os, re, shutil, signal, subprocess, sys, tempfile, time
+import json, os, re, shutil, signal, subprocess, sys, tempfile, time, unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -20,6 +20,7 @@ from dashboard import DATA, HERE, account_of, save
 
 MODEL = os.environ.get("ANSWER_MODEL", "sonnet")
 MAX_BYTES, MAX_PASSAGES, MAX_QUESTION = 200_000, 30, 200
+MAX_NAMES, MAX_NAME = 30, 60
 MAX_AGE_S = 5 * 60   # older: nobody waits for the answer any more
 LIMIT_S = 50         # the app waits 60 s
 NONE = "Je ne l'ai pas trouvé dans tes enregistrements."  # as in answer.md
@@ -61,6 +62,23 @@ def number(passages):
                 lines.append((start, who.strip(), words.strip()))
                 shown.append(f"{len(lines)}. {line.strip()}".replace("<", "‹"))  # cannot close <extraits>
     return lines, "\n".join(shown)
+
+
+def corrected(folder, question, lines):
+    """The line that gives Claude the names the person corrected (dashboard.json, next to their question), those
+    heard in these lines or in the question only. Empty without any: an older or cut dashboard is no error."""
+    try:
+        names = json.loads((folder / "dashboard.json").read_text())["names"].items()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return ""
+    fine = lambda n: isinstance(n, str) and n.strip() and len(n) <= MAX_NAME and len(n.splitlines()) == 1
+    plain = lambda t: "".join(c for c in unicodedata.normalize("NFD", t.casefold()) if not unicodedata.combining(c))  # as the search does
+    text = plain("\n".join([question, *(f"{who} : {words}" for _, who, words in lines)]))
+    # A voice without a name is not the same person every day.
+    kept = [f"« {heard.strip()} » est « {real.strip()} »" for heard, real in names if fine(heard) and fine(real)
+            and not re.fullmatch(r"unknown|SPEAKER_\d+|\W+", heard.strip(), re.I)
+            and re.search(rf"(?<!\w){re.escape(plain(heard.strip()))}(?!\w)", text)][:MAX_NAMES]
+    return f"Noms corrigés par la personne : {', '.join(kept)}.\n\n".replace("<", "‹") if kept else ""
 
 
 def sourced(text, lines):
@@ -105,8 +123,8 @@ def ask(request, account):
     return said, answer.get("total_cost_usd") or 0
 
 
-def answer(owner, raw, age, journal):
-    """What answer.json holds, without the id."""
+def answer(owner, raw, age, journal, folder):
+    """What answer.json holds, without the id. folder: where the question was."""
     now = datetime.now()
     if len(raw) > MAX_BYTES or age > MAX_AGE_S:
         raise ValueError("too large or too old")
@@ -119,7 +137,7 @@ def answer(owner, raw, age, journal):
     if not lines:
         return {"none": True}
     text, price = ask(f"La personne est « {owner} ». Nous sommes le {date_of(now)}.\n\n<extraits>\n{shown}\n</extraits>\n\n"
-                      f"Question : {question}", account)
+                      f"{corrected(folder, question, lines)}Question : {question}", account)
     found = sourced(text, lines)
     journal.append(f"{len(found['sources']) if found else 'no'} sources, API price ${price:.3f}")
     return found or {"none": True}
@@ -146,7 +164,7 @@ def main():
             question.unlink(missing_ok=True)  # first: as long as it is there, systemd starts this again
         # Found even in a question that cannot be read, so that the app knows which one failed.
         asked = (m := re.search(rb'"id"\s*:\s*"([\w.:-]{1,64})"', raw)) and m[1].decode()
-        result = answer(owner, raw, age, journal)
+        result = answer(owner, raw, age, journal, folder)
     except Failed as e:
         result = {"error": str(e)}
     except BaseException as e:  # time limit, unreadable question, bug: the person must not wait for nothing

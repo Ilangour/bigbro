@@ -7,14 +7,14 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import { accountDir, adopt, dropSharedCopies, eraseDir, partsIn, queueDir, recover, runningFile } from './account';
+import { accountDir, adopt, dropSharedCopies, eraseDir, follow, partsIn, queueDir, recover, runningFile, waitingIn } from './account';
 import {
   accountId, accountName, basicAuth, msUntilPartEnd, parsePairing, PART_S, partName, partsToErase, recordingPrefix, sendAll, uploadUrl,
 } from './logic';
 import { clockMoved, cutAt, decide, hhmm, nearlyFull, resumedText } from './recording';
 import { firstText, follows, onSent } from './firstday';
 import Dashboard, { useDashboard } from './Dashboard';
-import { daysOf, stillRecent } from './kept';
+import { daysOf, sameAccount, stillRecent, waitingText } from './kept';
 import { ask, forgetDays } from './Days';
 import Guide from './Guide';
 import Ai from './Ai';
@@ -164,20 +164,20 @@ export default function App() {
     if (!names.length && !erasures.length) return;
     uploading.current = true;
     show({ sending: names.length > 0 });
+    // iOS delays 'background' transfers started while the screen is locked (Wi-Fi, charger…), or for as long as the PC is
+    // away. While recording, the app is awake: send now. After Stop or a cut, let the system finish without the app.
+    const session = () => (rec.current && !rec.current.since ? 'foreground' : 'background');
     try {
       const auth = basicAuth(p.user, p.password);
       for (const f of erasures) {
         try {
-          const r = await f.upload(uploadUrl(p.url, f.name), { httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'application/json' });
+          const r = await f.upload(uploadUrl(p.url, f.name), { httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'application/json', sessionType: session() });
           if (r.status === 201 || r.status === 204) f.delete();
         } catch { break; } // PC unreachable: at the next try
       }
       if (shown.notice?.startsWith(ERASED_HERE) && accountKey(pairingRef.current) === accountKey(p)) sayErased(); // else a newer notice
       const r = await sendAll(names, async (name) => (await new File(queue, name).upload(uploadUrl(p.url, name), {
-        httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'audio/mp4',
-        // iOS delays 'background' transfers started while the screen is locked (Wi-Fi, charger…). While
-        // recording, the app is awake: send now. After Stop or a cut, let the system finish without the app.
-        sessionType: rec.current && !rec.current.since ? 'foreground' : 'background',
+        httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'audio/mp4', sessionType: session(),
       })).status);
       r.sent.map((name) => new File(queue, name)).forEach((f) => f.exists && f.delete()); // may have been erased meanwhile
       if (r.sent.length) keepFirst(p, onSent(readFirst(p), names[0], r.sent.at(-1)));
@@ -296,6 +296,20 @@ export default function App() {
   const eraseRecent = () => serial(async () => {
     const recording = rec.current && !rec.current.since;
     const { names } = partsToErase(mine(), Date.now()), erased = mine().filter((x) => names.includes(x.name)); // of this account only
+    // Written down first: nothing is deleted here that the PC would keep. Moved once whole: upload() sends all it finds there.
+    // Even for a part not sent yet: its upload may be under way.
+    if (names.length && pairingRef.current) {
+      const draft = new File(accountDir(pairingRef.current), 'erase.tmp');
+      try {
+        draft.writeSync(JSON.stringify({ names }));
+        const request = (n) => { const f = new File(eraseDir(pairingRef.current), `erase-${n}.json`); return f.exists ? request(n + 1) : f; };
+        await draft.move(request(Date.now()));
+      } catch {
+        try { if (draft.exists) draft.delete(); } catch { /* written over the next time */ }
+        setNotice('Rien n’a été effacé : ce téléphone n’a pas pu garder ta demande. Libère de la place, puis réessaie.');
+        return;
+      }
+    }
     if (recording) {
       endExpected.current = false;
       try { await theRecorder().stop(); } catch { /* already stopped */ }
@@ -307,8 +321,6 @@ export default function App() {
     recent.current = recent.current.filter((x) => !erased.includes(x));
     keepRecent();
     if (names.length && pairingRef.current) forgetDays(pairingRef.current, daysOf(erased));
-    // Even for a part not sent yet: its upload may be under way.
-    if (names.length && pairingRef.current) new File(eraseDir(pairingRef.current), `erase-${Date.now()}.json`).writeSync(JSON.stringify({ names }));
     show({ sent: shown.sent.filter((n) => !names.includes(n)) });
     const { first } = shown; // nothing to wait for any more, or an earlier part
     if (names.includes(first?.since)) keepFirst(pairingRef.current, null);
@@ -398,7 +410,7 @@ export default function App() {
 
   useEffect(() => {
     refresh();
-    authRefused.current = false; // a refusal may have been temporary: asked again each time the app is opened
+    authRefused.current = false; // a refusal may have been temporary: asked again each time the app is opened, or comes back
     // In the chain of the recorder: nothing is recorded before the parts left by the last time are safe.
     const ready = serial(async () => {
       if (!pairingRef.current) pairingRef.current = JSON.parse(await SecureStore.getItemAsync('pairing')); // else known since the last screen
@@ -420,7 +432,7 @@ export default function App() {
     const retry = setInterval(upload, RETRY_MS);
     const watcher = setInterval(watch, WATCH_MS);
     const tick = setInterval(() => setNow(Date.now()), 1000);
-    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') { refresh(); watch(); upload(); } });
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') { authRefused.current = false; refresh(); watch(); upload(); } });
     // Pairing link opened from the phone camera (QR code of pair.sh).
     const onLink = (url) => {
       if (!url?.startsWith('bigbro://pair')) return;
@@ -440,11 +452,17 @@ export default function App() {
       Alert.alert('Enregistrement en cours', 'Arrête-le avant de changer de compte.');
       return;
     }
-    const left = old ? queued(old).length : 0;
+    if (old && sameAccount(old, p)) {
+      Alert.alert('Ton PC a changé d’adresse', `C’est le même compte : ${accountName(p)}.\n\nTout ce qui attend sur ce téléphone partira à cette nouvelle adresse.`, [
+        { text: 'Annuler', style: 'cancel' },
+        { text: 'Continuer', onPress: () => usePairing(p) },
+      ]);
+      return;
+    }
     Alert.alert(`Compte : ${accountName(p)}`, [
       old && `Ce téléphone est relié à : ${accountName(old)}.`,
       'Tout ce que tu enregistres ira dans ce compte. Vérifie que c’est bien le tien.',
-      left > 0 && `${left} partie(s) en attente restent dans l’ancien compte. Elles partiront quand tu le relieras à nouveau.`,
+      old && waitingText(waitingIn(old)),
     ].filter(Boolean).join('\n\n'), [
       { text: 'Annuler', style: 'cancel' },
       { text: old ? 'Changer de compte' : 'C’est le mien', onPress: () => usePairing(p) },
@@ -452,17 +470,31 @@ export default function App() {
   };
 
   const usePairing = async (p) => {
-    if (rec.current && accountId(p) !== (pairingRef.current && accountId(pairingRef.current))) return; // started meanwhile
-    const same = pairingRef.current && accountId(p) === accountId(pairingRef.current);
+    const old = pairingRef.current;
+    if (rec.current && accountId(p) !== (old && accountId(old))) return; // started meanwhile
+    const same = old && accountId(p) === accountId(old), moved = old && !same && sameAccount(old, p);
     // A part that could not reach its queue must not go to the next account.
     if (!same) try { recover(pairingRef.current, recordingName()); } catch { Alert.alert('Compte inchangé', 'Une partie enregistrée n’a pas pu être rangée. Ferme l’appli, rouvre-la, puis réessaie.'); return; }
-    await SecureStore.setItemAsync('pairing', JSON.stringify(p));
+    try {
+      if (moved) {
+        forgetDays(old, []); // an answer on its way must not be kept in the folder that goes
+        follow(old, p); // before the pairing: cut in between, the same code scanned again finishes it
+      }
+      await SecureStore.setItemAsync('pairing', JSON.stringify(p));
+    } catch {
+      Alert.alert('Compte inchangé', 'Ce téléphone n’a pas pu garder la nouvelle adresse. Rien n’est perdu : scanne à nouveau le QR code.');
+      return;
+    }
+    // What can still be erased has moved too, and a recording started this very moment.
+    if (moved) [...recent.current, rec.current].filter((x) => x?.account === accountId(old)).forEach((x) => Object.assign(x, { queue: queueDir(p), account: accountId(p) }));
     pairingRef.current = p;
     authRefused.current = false;
     adopt(p);
     readRecent(p);
+    if (moved) keepRecent();
     setPairing(p);
-    if (!same) { show({ sent: [], notice: null }); setTrail([]); setAi(false); }
+    if (!same && !moved) show({ sent: [], notice: null });
+    if (!same) { setTrail([]); setAi(false); }
     show({ errors: {} });
     refresh();
     upload();
@@ -514,7 +546,7 @@ export default function App() {
             {full && <Text style={[s.notice, s.centered]}>Presque plus de place sur ce téléphone.</Text>}
           </View>
           {erasable && <Button quiet erase label="Effacer les 15 dernières minutes" onPress={onErasePress} style={s.center} />}
-          {notice && <Text style={s.notice}>{notice}</Text>}
+          {notice && <Text style={notice.startsWith('Effacé.') ? s.muted : s.notice}>{notice}</Text>}
 
           <Text style={s.section}>Envois</Text>
           {waiting.length === 0 && <Text style={[s.muted, sent.length > 0 && s.ok]}>{sent.length ? 'Tout est arrivé sur ton PC.' : 'Rien en attente.'}</Text>}

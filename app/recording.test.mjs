@@ -65,7 +65,7 @@ function phone(t, OS = 'ios') {
     get size() { return disk.get(this.path) ?? null; }
     async move(to) { assert.ok(!to.exists, 'a queued part is overwritten'); disk.set(to.path, this.size); disk.delete(this.path); }
     delete() { disk.delete(this.path); }
-    writeSync(text) { if (S.full) throw new Error('no space'); disk.set(this.path, text.length); S.texts[this.path] = text; }
+    writeSync(text) { if (S.full) { disk.set(this.path, 0); throw new Error('no space'); } disk.set(this.path, text.length); S.texts[this.path] = text; }
     textSync() { return S.texts[this.path]; }
   }
   const recorder = {
@@ -248,6 +248,32 @@ test('erasing: the running part disappears; while interrupted, it does not turn 
   p.S.disk.delete([...p.S.disk.keys()].find((k) => k.startsWith('erase/'))); // the PC has it
   await p.erase();
   assert.equal(p.notice(), 'Effacé. L’enregistrement continue.'); // nothing had left the phone
+});
+
+test('erasing on a full phone: the request cannot be kept, so nothing is deleted and the recording goes on', async (t) => {
+  const p = phone(t, 'android');
+  await p.tap(); p.wait(900010); await p.finish(); p.wait(60000);
+  const before = [p.queue(), p.running(), p.ctx.rec.current, p.ctx.recent.current];
+  p.S.full = true;
+  await p.erase();
+  assert.deepEqual([p.queue(), p.running(), p.ctx.rec.current, p.ctx.recent.current], before);
+  assert.equal(p.S.mic, true);
+  assert.ok(![...p.S.disk.keys()].some((k) => k.startsWith('erase/') || k.endsWith('erase.tmp')));
+  assert.equal(p.notice(), 'Rien n’a été effacé : ce téléphone n’a pas pu garder ta demande. Libère de la place, puis réessaie.');
+  p.S.full = false;
+  await p.erase();
+  assert.deepEqual(p.queue(), []);
+  assert.equal([...p.S.disk.keys()].filter((k) => k.startsWith('erase/')).length, 1);
+});
+
+test('a refused login is tried again when the app comes back to the front, not in the background', () => {
+  const [, handler] = /AppState\.addEventListener\('change', (\(s\) => \{ if .*\})\);/.exec(src);
+  const authRefused = { current: true }, sent = [];
+  const change = new Function('authRefused', 'refresh', 'watch', 'upload', `return ${handler}`)(authRefused, () => {}, () => {}, () => sent.push(authRefused.current));
+  change('background');
+  assert.deepEqual([authRefused.current, sent], [true, []]);
+  change('active');
+  assert.deepEqual([authRefused.current, sent], [false, [false]]);
 });
 
 test('the parts to erase outlive the app, for 15 minutes; never at the cost of a part', async (t) => {

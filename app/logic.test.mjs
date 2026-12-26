@@ -221,8 +221,13 @@ test('a due date and the moment it was said cannot be confused', () => {
 test('news: what the AI closed, until it is seen; a name has a capital and one line', () => {
   const closed = (by) => ({ projects: [project('a', { done: [{ what: 'x', date: '2026-12-24', at: '2026-12-24T10:00:00', by }], refused: [{ what: 'y', date: '2026-12-24', at: '2026-12-24T10:00:00', by }] })] });
   const seen = snapshot({ projects: [project('a')] });
-  assert.deepEqual(news(closed('ai'), seen).map((n) => [n.kind, n.text]), [['Fini d’après ce qui a été dit', 'x'], ['Enlevé, remplacé par autre chose', 'y']]);
+  assert.deepEqual(news(closed('ai'), seen).map((n) => [n.kind, n.text]), [['Fini d’après ce qui a été dit', 'x'], ['Enlevé d’après ce qui a été dit', 'y']]);
   assert.deepEqual([news(closed('you'), seen), news(closed('ai'), snapshot(closed('ai')))], [[], []]);
+  // Seen with the version that said "Enlevé, remplacé par autre chose"
+  const at = '2026-12-24T10:00:00', older = { ...closed('ai').projects[0], older: { done: 0, refused: 1 } };
+  assert.deepEqual(news(closed('ai'), { entries: [`a|Fini|x${at}`, `a|Enlevé,|y${at}`], blocked: [] }), []);
+  assert.deepEqual(news({ projects: [older] }, { entries: [`a|Fini|x${at}`], blocked: [], from: { 'a|Enlevé,': '2026-12-24T11:00:00' } }), []);
+  assert.deepEqual(snapshot({ projects: [older] }).from, { 'a|Enlevé,': at });
   const back = { projects: [project('a', { mine: [{ what: 'x' }] })] };
   assert.deepEqual(news(back, { ...seen, entries: [openMark(back.projects[0], { what: 'x' })] }), []); // put back by the person
   const names = peopleOf([{ people: ['odile', 'Odile', 'leo'], theirs: [{ from: 'ODILE', what: 'z' }], episodes: [{ date: '2026-12-24', start: '09:00', people: ['odile', 'Odile'] }] }]);

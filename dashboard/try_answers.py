@@ -3,7 +3,8 @@
 (rag/search_corpus.py and the ones below). By hand, after a change of answer.md or of the model: it uses the
 Claude account of this machine, about $0.02 a question at API prices.
 
-  try_answers.py [n]    the n first questions of each kind only
+  try_answers.py [n]          the n first questions of each kind only
+  try_answers.py corrected    the names corrected by the person only
 
 30 passages per question: the right one, and those that share the most words with the question. The search is
 not measured here (rag/test_search.py). Read the answers too: a real line can be cited for a wrong sentence."""
@@ -35,6 +36,17 @@ HARD = [
      "2026-12-07 11:05\nmarc : la clé du portail est dans le tiroir de l'entrée"], "tiroir", r"banane"),
     ("wrong person", "qu'est-ce que Paul a promis d'envoyer à Nadia ?", [], "j'ai promis à Nadia", None),
 ]
+# The names the person corrected in the app (dashboard.json), and questions that hold the real one while the
+# passages hold the heard one. Maya is somebody else. Same fields as HARD, then the name the answer must give.
+NAMES = {"Mya": "Mia", "Yann": "Johan", "Solenne": "Solène", "Carine Belcasse": "Karim Belkacem"}
+CORRECTED = [
+    ("speaker", "qu'est-ce que Mia doit prendre à la pharmacie ?", ["2026-12-08 09:10\nmya : je passe à la pharmacie ce soir je prends le sirop et les pansements\nalice : merci"], "sirop", None, "Mia"),
+    ("speaker, far name", "pourquoi Johan ne veut pas du parking ?", ["2026-12-09 14:20\nyann : moi le parking couvert je n'en veux pas il ferme à vingt heures\nmarc : ah oui c'est gênant"], "vingt heures", None, "Johan"),
+    ("in a sentence", "quand arrive Solène ?", ["2026-12-10 18:00\nmarc : solenne arrive samedi par le train de onze heures il faut aller la chercher\nalice : j'irai"], "onze heures", None, "Solène"),
+    ("two words", "qu'est-ce que Karim Belkacem doit nous livrer ?", ["2026-12-11 10:30\npaul : j'ai eu carine belcasse au téléphone la livraison des douze tables c'est pour le vingt\nalice : parfait"], "douze tables", None, "Karim Belkacem"),
+    ("close names", "quelle est la pointure de Mia ?", ["2026-12-12 16:00\nmaya : pour les bottes moi je fais du quarante\nmya : et moi du trente-sept\nalice : je note"], "trente-sept", r"quarante|\b40\b", "Mia"),
+    ("said nothing", "qu'est-ce que Mia pense du camping ?", ["2026-12-13 12:00\nmaya : le camping c'est fini pour moi je dors trop mal\nalice : on prendra une location\nmya : quelqu'un a vu mes clés"], "", r"^(?!.*maya).", None),
+]
 
 
 def passage(name, start, lines):
@@ -54,22 +66,24 @@ def around(question, right):
 
 
 def main():
-    n = int(sys.argv[1]) if len(sys.argv) > 1 else None
-    jobs = []  # (kind, question, passages, words to cite, forbidden)
+    only = sys.argv[1:] == ["corrected"]
+    n = 0 if only else int(sys.argv[1]) if len(sys.argv) > 1 else None
+    jobs = []  # (kind, question, passages, words to cite, forbidden, name to give)
     for i, (*_, text, questions) in list(enumerate(TOPICS))[:n]:
         kind = "QP"[i % 2]  # natural, reworded
-        jobs.append((kind, questions[kind], around(questions[kind], [CORPUS[f"t{i}"]]), CORPUS[f"t{i}"], None))
-    jobs += [("nothing", q, around(q, []), None, None) for q in NOTHING[:n]]
-    for kind, q, texts, words, forbidden in HARD[:n]:
+        jobs.append((kind, questions[kind], around(questions[kind], [CORPUS[f"t{i}"]]), CORPUS[f"t{i}"], None, None))
+    jobs += [("nothing", q, around(q, []), None, None, None) for q in NOTHING[:n]]
+    for kind, q, texts, words, forbidden, name in [(*h, None) for h in HARD[:n]] + [("corrected name, " + c[0], *c[1:]) for c in CORRECTED[:None if only else n]]:
         own = [{"start": f"{t[:16]}:00", "end": f"{t[:16]}:50", "text": t} for t in texts]
-        jobs.append((kind, q, around(q, own), words, forbidden))
+        jobs.append((kind, q, around(q, own), words, forbidden, name))
 
     data = Path(tempfile.mkdtemp())  # its secrets folder is empty: the account of this machine
     folder = data / "inbox"
     folder.mkdir()
+    (folder / "dashboard.json").write_text(json.dumps({"names": NAMES}))
     env = os.environ | {"DATA_DIR": str(data), "SECRETS_DIR": str(data / "secrets")}
     count, seconds, dollars, lengths = defaultdict(int), [], 0, []
-    for i, (kind, question, passages, right, forbidden) in enumerate(jobs):
+    for i, (kind, question, passages, right, forbidden, called) in enumerate(jobs):
         t0 = time.monotonic()
         (folder / "question.json").write_text(json.dumps({"id": f"q{i}", "at": datetime.now().astimezone().isoformat(), "question": question, "me": "alice", "passages": passages}))
         r = subprocess.run([sys.executable, str(HERE / "answer.py"), "alice"], env=env, capture_output=True, text=True)
@@ -84,6 +98,8 @@ def main():
             ("not found although it is there", right and a.get("none")), ("right passage not cited", right and sources and not cited),
             ("answered although nothing is there", right is None and sources),
             ("told as someone else", re.search(r"\balice\b", a.get("text", ""), re.I)),  # the person: "tu as dit", never "Alice a dit"
+            ("real name missing", called and called not in a.get("text", "")),
+            ("heard name", kind.startswith("corrected") and re.search(rf"\b({'|'.join(NAMES)})\b", a.get("text", ""), re.I)),
             ("forbidden words", forbidden and re.search(forbidden, a.get("text", ""), re.I | re.S))] if bad]
         for name in wrong:
             count[name] += 1

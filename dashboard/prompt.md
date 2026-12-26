@@ -39,13 +39,16 @@ found in them.
   `source`: the one line that best proves the entry: `date` of its `##` heading, exact `time` (HH:MM:SS) and a
   short quote of it, copied word for word as for `excerpt`. Null if no line of the new piece proves it.
 - `awaited`: what the user expects from someone else. `who`: their name; if nobody says it, what they are ("Fournisseur de pneus"),
-  or "?" if you cannot tell. `named`: true only if `who` is the name of a person. `due`, `due_on` and `source` as above.
+  or "?" if you cannot tell. Someone asked by name, whose answer is not heard yet, is `who`. `what` is the job itself, never
+  the answer awaited, who, or how sure. `named`: true only if `who` is the name of a person. `due`, `due_on` and `source` as above.
 - `changed`: a to-do or awaited item already on the dashboard whose date is now known or has moved: its `id`, with the new
-  `due`, `due_on` and `source`. Its wording stays. Said again, or partly done, with nothing new about its date: return nothing for it.
+  `due`, `due_on` and `source`. Also an awaited item from "?" when you now know who took it, even without a date: `who` is their name,
+  null in all other cases. Its wording stays. Said again, or partly done, with nothing new: return nothing for it.
 - `closed`: ids of to-dos and awaited items now finished (`done`) or no longer needed because replaced or
   abandoned (`dropped`). Close only on clear evidence in the new piece.
-- `decisions`: what was settled. `lean`: true when it is a direction, not settled yet. `source` as above. `settled`: ids of
-  leaning decisions that are now settled.
+- `decisions`: what was settled, except what a task already says: "order 60 chairs, not 40" is only a task. `replaces`: when it goes
+  back on, or corrects, a decision of the dashboard, the `id` of that one, else null. `lean`: true when it is a direction, not settled
+  yet. `source` as above. `settled`: ids of leaning decisions that are now settled.
 - `private`: how many private passages you left out.
 
 # Rules
