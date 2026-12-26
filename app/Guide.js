@@ -1,10 +1,10 @@
 // First launch: where to transcribe, then the three steps to connect that PC. The installation itself
 // is done by an AI on the PC (INSTALL-AI.md); the app only says what it cannot do for the person.
 import { useEffect, useState } from 'react';
-import { BackHandler, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Linking, Platform, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { accountName, basicAuth, pcState } from './logic';
-import { C, TOP } from './theme';
+import { Button, C, Press, T, TOP } from './theme';
 
 const REPO = 'https://github.com/Ilangour/bigbro';
 const MESSAGE = `Installe BigBro sur cet ordinateur en suivant ce guide : ${REPO}/blob/main/INSTALL-AI.md`;
@@ -25,16 +25,10 @@ export async function checkPc({ url, user, password }) {
   }
 }
 
-const Button = ({ label, onPress, quiet }) => (
-  <Pressable onPress={onPress} style={({ pressed }) => [quiet ? s.quiet : s.button, pressed && s.pressed]} accessibilityRole="button">
-    <Text style={quiet ? s.link : s.buttonText}>{label}</Text>
-  </Pressable>
-);
-
 const Step = ({ n, title, children }) => (
   <View style={s.step}>
-    <Text style={s.number}>{n}</Text>
-    <View style={s.flex}><Text style={s.stepTitle}>{title}</Text>{children}</View>
+    <View style={s.number}><Text style={s.numberText} maxFontSizeMultiplier={1.2}>{n}</Text></View>
+    <View style={s.flex}><Text style={s.stepTitle} accessibilityRole="header">{title}</Text>{children}</View>
   </View>
 );
 
@@ -54,42 +48,42 @@ export default function Guide({ pairing, onScan, onClose }) {
   return (
     <View style={s.screen}>
       <StatusBar style="light" />
-      <ScrollView contentContainerStyle={s.content}>
+      <ScrollView contentContainerStyle={[s.content, where && !paired && s.withBack]}>
         {paired ? (
           <>
-            <Text style={s.title}>{state?.ok ? 'C’est relié' : 'Dernière vérification'}</Text>
+            <Text style={s.title} accessibilityRole="header">{state?.ok ? 'C’est relié' : 'Dernière vérification'}</Text>
             <Text style={[s.text, state?.ok && s.ok, state?.error && s.bad]}>{state?.text}</Text>
             <Text style={s.text}>Compte : {accountName(pairing)}</Text>
             {state?.ok && <Text style={s.text}>Appuie sur le bouton rouge et parle une minute : ton texte arrive sur le PC quelques minutes après.</Text>}
             {state?.error && <Button label="Vérifier à nouveau" onPress={check} />}
-            {state?.error && <Button quiet label="Ouvrir Tailscale" onPress={() => Linking.openURL(TAILSCALE)} />}
-            {state?.error && <Button quiet label="Scanner à nouveau" onPress={onScan} />}
+            {state?.error && <Button quiet opens label="Ouvrir Tailscale" onPress={() => Linking.openURL(TAILSCALE)} />}
+            {state?.error && <Button quiet opens label="Scanner à nouveau" onPress={onScan} />}
             <Button quiet={!state?.ok} label={state?.ok ? 'Commencer' : 'Continuer quand même'} onPress={onClose} />
           </>
         ) : !where ? (
           <>
-            <Text style={s.title}>Où transcrire tes journées ?</Text>
+            <Text style={s.title} accessibilityRole="header">Où transcrire tes journées ?</Text>
             <Text style={s.text}>Le téléphone enregistre. Un ordinateur transforme l’audio en texte.</Text>
-            <Pressable onPress={() => setWhere('mine')} style={({ pressed }) => [s.choice, pressed && s.pressed]} accessibilityRole="button">
-              <Text style={s.choiceTitle}>Sur mon ordinateur</Text>
+            <Press onPress={() => setWhere('mine')} outer={s.gap} style={s.choice}>
+              <Text style={s.choiceTitle}>Sur mon ordinateur ›</Text>
               <Text style={s.muted}>Ton audio reste chez toi. Il faut un ordinateur récent, avec 16 Go de mémoire.</Text>
-            </Pressable>
-            <Pressable onPress={() => setWhere('other')} style={({ pressed }) => [s.choice, pressed && s.pressed]} accessibilityRole="button">
-              <Text style={s.choiceTitle}>Sur l’ordinateur de quelqu’un</Text>
+            </Press>
+            <Press onPress={() => setWhere('other')} outer={s.gap} style={s.choice}>
+              <Text style={s.choiceTitle}>Sur l’ordinateur de quelqu’un ›</Text>
               <Text style={s.muted}>Tu as reçu une invitation. Rien à installer sur ton ordinateur, mais cette personne peut techniquement lire et écouter tes enregistrements.</Text>
-            </Pressable>
+            </Press>
             <Button quiet label={known ? 'Annuler' : 'Plus tard'} onPress={onClose} />
           </>
         ) : (
           <>
-            <Button quiet label="‹ Retour" onPress={() => setWhere(null)} />
-            <Text style={s.title}>{where === 'mine' ? 'Ton ordinateur' : 'Ton invitation'}</Text>
+            <Button back label="Retour" onPress={() => setWhere(null)} />
+            <Text style={s.title} accessibilityRole="header">{where === 'mine' ? 'Ton ordinateur' : 'Ton invitation'}</Text>
             {where === 'mine' ? (
               <Step n="1" title="Laisse une IA l’installer">
                 <Text style={s.muted}>Envoie ce message sur ton ordinateur, puis colle-le dans Claude Code ou une autre IA qui peut lancer des commandes. Elle installe tout et te guide.</Text>
                 <Text style={s.message} selectable>{MESSAGE}</Text>
-                <Button label="Envoyer le message" onPress={() => Share.share({ message: MESSAGE })} />
-                <Button quiet label="Je préfère l’installer moi-même" onPress={() => Linking.openURL(`${REPO}#install`)} />
+                <Button style={s.gap} label="Envoyer le message" onPress={() => Share.share({ message: MESSAGE })} />
+                <Button quiet opens label="Je préfère l’installer moi-même" onPress={() => Linking.openURL(`${REPO}#install`)} />
               </Step>
             ) : (
               <Step n="1" title="Accepte le partage">
@@ -98,11 +92,11 @@ export default function Guide({ pairing, onScan, onClose }) {
             )}
             <Step n="2" title="Active Tailscale sur ce téléphone">
               <Text style={s.muted}>C’est le lien privé et chiffré avec l’ordinateur. Connecte-toi avec {where === 'mine' ? 'le même compte que sur l’ordinateur' : 'le compte qui a accepté le partage'}.</Text>
-              <Button label="Installer ou ouvrir Tailscale" onPress={() => Linking.openURL(TAILSCALE)} />
+              <Button style={s.gap} label="Installer ou ouvrir Tailscale" onPress={() => Linking.openURL(TAILSCALE)} />
             </Step>
             <Step n="3" title="Scanne le QR code">
               <Text style={s.muted}>{where === 'mine' ? 'Il s’affiche sur l’ordinateur à la fin de l’installation.' : 'La personne te l’a envoyé ou te le montre.'} BigBro vérifie ensuite la connexion tout seul.</Text>
-              <Button label="Scanner" onPress={onScan} />
+              <Button style={s.gap} label="Scanner" onPress={onScan} />
             </Step>
           </>
         )}
@@ -114,21 +108,19 @@ export default function Guide({ pairing, onScan, onClose }) {
 const s = StyleSheet.create({
   screen: { flex: 1, paddingTop: TOP, backgroundColor: C.bg },
   flex: { flex: 1 },
-  content: { paddingTop: 24, paddingHorizontal: 20, paddingBottom: 48 },
-  title: { color: C.text, fontSize: 30, lineHeight: 36, fontWeight: '700', letterSpacing: -0.6, marginBottom: 12 },
-  text: { color: C.soft, fontSize: 17, lineHeight: 25, marginBottom: 16 },
-  muted: { color: C.dim, fontSize: 15, lineHeight: 22 },
+  content: { paddingTop: 10, paddingHorizontal: 20, paddingBottom: 48 },
+  withBack: { paddingTop: 4 },
+  title: { ...T.title, color: C.text, marginBottom: 8 },
+  text: { ...T.body, color: C.soft, marginBottom: 12 },
+  muted: { ...T.small, color: C.dim },
   ok: { color: C.green },
   bad: { color: C.amber },
-  choice: { backgroundColor: C.raised, borderRadius: 14, padding: 18, gap: 6, marginTop: 12 },
-  choiceTitle: { color: C.text, fontSize: 18, fontWeight: '600' },
-  step: { flexDirection: 'row', gap: 16, marginTop: 24 },
-  number: { color: C.dim, fontSize: 20, lineHeight: 26, fontWeight: '600', width: 16 },
-  stepTitle: { color: C.text, fontSize: 19, lineHeight: 26, fontWeight: '600', marginBottom: 4 },
-  message: { color: C.soft, fontSize: 15, lineHeight: 22, backgroundColor: C.raised, borderRadius: 10, padding: 14, marginTop: 12 },
-  button: { backgroundColor: C.accent, borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 14 },
-  buttonText: { color: '#fff', fontSize: 17, fontWeight: '600' },
-  quiet: { paddingVertical: 14, alignSelf: 'flex-start' },
-  link: { color: C.link, fontSize: 16, fontWeight: '500' },
-  pressed: { opacity: 0.6 },
+  gap: { marginTop: 12 },
+  choice: { backgroundColor: C.raised, borderRadius: 12, padding: 16, gap: 4 },
+  choiceTitle: { ...T.head, color: C.text },
+  step: { flexDirection: 'row', gap: 12, marginTop: 24 },
+  number: { width: 28, height: 28, borderRadius: 14, backgroundColor: C.line2, alignItems: 'center', justifyContent: 'center' },
+  numberText: { ...T.small, color: C.text, fontWeight: '600' },
+  stepTitle: { ...T.head, color: C.text, marginTop: 3, marginBottom: 4 },
+  message: { ...T.small, color: C.soft, backgroundColor: C.raised, borderRadius: 12, padding: 12, marginTop: 12 },
 });
