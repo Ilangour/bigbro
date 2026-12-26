@@ -105,6 +105,8 @@ export function partsToErase(parts, nowMs) {
 
 export const looksLikeKey = (key) => /^sk-ant-[A-Za-z0-9_-]{20,300}$/.test(key.trim());
 
+export const NO_PC = 'PC injoignable. Vérifie qu’il est allumé et que Tailscale est actif sur ce téléphone.';
+
 export const uploadUrl = (base, name) => base + encodeURIComponent(name);
 
 export const basicAuth = (user, password) => 'Basic ' + btoa(`${user}:${password}`);
@@ -186,10 +188,18 @@ const farYear = (iso, days) => (days > 180 ? ` ${iso.slice(0, 4)}` : '');
 
 const small = (t) => t[0].toLowerCase() + t.slice(1);
 
+const HAS_ITS_WORD = /^(avant|d[’']ici|après|dans|dès|fin|début|courant)(?!\p{L})/iu; // "pour avant la fin du mois" is wrong
+const LONG_DUE = 14; // letters that fit beside a task
+
 // The due date of a row: { text, late, spoken }, `spoken` for a screen reader. Null without one.
+// `long`: the words of the PC, when they need their own line.
 export function dueShort({ due, due_on }, now = new Date()) {
   const days = daysTo(due_on, now);
-  if (days === null) return due ? { text: `pour ${due}`, late: false, spoken: `pour ${due}` } : null; // the words of the PC
+  if (days === null) {
+    if (!due) return null;
+    const text = HAS_ITS_WORD.test(due) ? due : `pour ${due}`;
+    return { text, late: false, spoken: text, long: text.length > LONG_DUE };
+  }
   const [y, m, d] = due_on.split('-').map(Number);
   const text = days < 0 ? `${-days} j de retard` : ['aujourd’hui', 'demain'][days] ?? (days < 7 ? small(DAYS[new Date(y, m - 1, d).getDay()]) : shortDate(due_on) + farYear(due_on, days));
   return { text, late: days < 0, spoken: small(dueLabel(due_on, now)) };

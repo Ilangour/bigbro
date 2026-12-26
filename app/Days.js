@@ -2,10 +2,10 @@
 // and the full text of each day. Read from the PC (/api, see rag/app_api.py); days already opened stay
 // in the phone's cache, which the system does not back up.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, FlatList, Keyboard, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, BackHandler, FlatList, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { File } from 'expo-file-system';
 import { accountDir, cacheDir, eraseDir, partsIn, queueDir } from './account';
-import { accountId, basicAuth, dayLabel, speakerName, spoken } from './logic';
+import { accountId, basicAuth, dayLabel, NO_PC, speakerName, spoken } from './logic';
 import {
   answerTo, asksSomething, bestLine, daysIn, locate, markedText, momentsOf, nameOf, peopleIn, pieces, proofOf, questionFile, showsWho, wordsOf,
 } from './search';
@@ -39,7 +39,7 @@ export async function ask(pairing, path, { keep = true } = {}) {
     if (keeps && mayKeep(pairing, before)) try { cached(pairing, path).writeSync(text); } catch { /* phone full: shown all the same */ }
     return d;
   } catch (e) {
-    throw /PC/.test(e.message) ? e : new Error('PC injoignable. Vérifie que Tailscale est actif.');
+    throw /PC/.test(e.message) ? e : new Error(NO_PC);
   } finally {
     clearTimeout(timer);
   }
@@ -76,10 +76,21 @@ export function useApi(pairing, path) {
   return { ...state, data, load };
 }
 
-export function SearchBox({ query, setQuery, label }) {
+// A search field. Android has no clearButtonMode: the cross is drawn here. The field keeps the value it opened with, as
+// one sent back at each letter loses some: it is emptied through `field`, a ref.
+export function SearchBox({ field, query, setQuery, label, style }) {
+  const start = useRef(query).current;
+  const cross = Platform.OS === 'android' && !!query;
   return (
-    <TextInput value={query} onChangeText={setQuery} placeholder={label} placeholderTextColor={C.dim} style={s.search}
-      clearButtonMode="while-editing" returnKeyType="search" autoCorrect={false} cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel={label} />
+    <View>
+      <TextInput ref={field} defaultValue={start} onChangeText={setQuery} placeholder={label} placeholderTextColor={C.dim} style={[s.search, style, cross && s.besideCross]}
+        clearButtonMode="while-editing" returnKeyType="search" autoCorrect={false} cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel={label} />
+      {cross && (
+        <Pressable onPress={() => { field.current?.clear(); setQuery(''); }} style={s.cross} accessibilityRole="button" accessibilityLabel="Effacer la recherche">
+          {({ pressed }) => <Text style={[s.crossText, pressed && s.crossOn]}>✕</Text>}
+        </Pressable>
+      )}
+    </View>
   );
 }
 
@@ -111,6 +122,10 @@ export function Results({ pairing, query, open }) {
     return momentsOf(data).map((m) => ({ m, line: bestLine(m, words) })).filter((x) => x.line)
       .map(({ m, line }) => ({ m, line, parts: pieces(line.text, words) }));
   }, [data]);
+  useEffect(() => { // each finished search gives a new `data`. A period alone shows its days instead
+    const n = moments.length;
+    if (data && (n || !data.period || data.searched !== '')) AccessibilityInfo.announceForAccessibility(n ? `${n} passage${n > 1 ? 's trouvés' : ' trouvé'}` : 'Rien trouvé');
+  }, [data]);
   const period = state.q === q && !loading ? data?.period : null;
 
   return (
@@ -132,7 +147,7 @@ export function Results({ pairing, query, open }) {
             : !moments.length && !error && (
               <View>
                 <Text style={s.meta}>Rien trouvé pour « {data.period ? data.searched : state.q} »{data.period ? `, ${data.period.label[0].toLowerCase()}${data.period.label.slice(1).replace(/\.$/, '')}` : ''}.</Text>
-                {period && <Pressable onPress={() => setEverywhere({ q })} style={s.action} accessibilityRole="button"><Text style={s.link}>Chercher sans la date</Text></Pressable>}
+                {period && <Action label="Chercher sans la date" onPress={() => setEverywhere({ q })} />}
               </View>
             )}
           {moments.map(({ m, line, parts }) => (
@@ -190,6 +205,9 @@ function Cover({ cover, faint, silent }) {
   );
 }
 
+// Not a heading: it has a ground, as the TextButton of Dashboard.js.
+const Action = ({ label, onPress }) => <Pressable onPress={onPress} style={({ pressed }) => [s.action, pressed && s.actionOn]} accessibilityRole="button"><Text style={s.actionText}>{label}</Text></Pressable>;
+
 // A button when there is something to open, plain text otherwise.
 const Row = ({ onPress, style, children, ...rest }) => (onPress
   ? <Pressable onPress={onPress} style={({ pressed }) => [style, pressed && s.faded]} accessibilityRole="button" {...rest}>{children}</Pressable>
@@ -211,16 +229,17 @@ export function DayHead({ day, info, open }) {
   );
 }
 
-// What was decided, or is to do, since that day: a tap opens the sentence.
+// What was decided, or is to do, since that day: a tap opens the sentence. `now`: what replaced it.
 const Born = ({ title, items, go }) => items.length > 0 && (
   <>
     <Text style={s.heading} accessibilityRole="header">{title}</Text>
-    {items.map(({ text, source }, i) => {
+    {items.map(({ text, source, now }, i) => {
       const said = source?.date && source?.time;
       return (
         <Row key={i} onPress={said ? () => go(source) : undefined} style={s.entry} accessibilityHint={said ? 'Ouvre la phrase' : undefined}>
           <Text style={s.item}>{text}</Text>
           {said && <Text style={s.meta}>{source.time.slice(0, 5)} ›</Text>}
+          {!!now && <Text style={s.meta} numberOfLines={2}>Changé depuis : {now}</Text>}
         </Row>
       );
     })}
@@ -300,7 +319,7 @@ export function Day({ pairing, date, from, find, board, open, onBack }) {
           <Pressable onPress={back} style={s.back} accessibilityRole="button"><Text style={s.link}>‹ Retour</Text></Pressable>
           <Text style={s.title} accessibilityRole="header">{dayLabel(date)}</Text>
           {error && <Text style={s.warn}>{error}</Text>}
-          {place ? <Pressable onPress={() => setPlace(null)} style={s.action} accessibilityRole="button"><Text style={s.link}>Voir toute la journée</Text></Pressable> : (
+          {place ? <Action label="Voir toute la journée" onPress={() => setPlace(null)} /> : (
             <>
               {!!facts && <Text style={s.meta}>{facts}</Text>}
               <Cover cover={data?.cover} faint={data?.faint} />
@@ -428,11 +447,17 @@ const s = StyleSheet.create({
   head: { ...T.head, color: C.text },
   back: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingRight: 16 },
   link: { ...T.body, color: C.text, fontWeight: '600' },
-  search: { minHeight: 44, paddingVertical: 10, borderRadius: 10, backgroundColor: C.raised, color: C.text, fontSize: T.body.fontSize, paddingHorizontal: 14, marginBottom: 6 },
+  search: { minHeight: 44, paddingVertical: 9, borderRadius: 10, borderWidth: 1, borderColor: C.box, backgroundColor: C.raised, color: C.text, fontSize: T.body.fontSize, paddingHorizontal: 13 },
+  besideCross: { paddingRight: 44 },
+  cross: { position: 'absolute', top: 0, bottom: 0, right: 0, width: 44, alignItems: 'center', justifyContent: 'center' },
+  crossText: { ...T.body, color: C.soft },
+  crossOn: { color: C.dim },
   result: { paddingVertical: 14, gap: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: C.line2 },
   when: { ...T.body, color: C.text, fontWeight: '600' },
   hit: { color: C.text, fontWeight: '600' },
-  action: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' },
+  action: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', marginVertical: 8, paddingHorizontal: 16, borderRadius: 22, backgroundColor: C.raised },
+  actionOn: { backgroundColor: C.line3 },
+  actionText: { ...T.small, color: C.soft },
   chip: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', maxWidth: '100%', marginVertical: 6, borderRadius: 10, backgroundColor: C.raised, paddingLeft: 14 },
   chipText: { ...T.body, color: C.text, fontWeight: '500', flexShrink: 1 },
   chipOff: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
