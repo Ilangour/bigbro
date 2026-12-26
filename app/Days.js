@@ -2,12 +2,15 @@
 // and the full text of each day. Read from the PC (/api, see rag/app_api.py); days already opened stay
 // in the phone's cache, which the system does not back up.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { BackHandler, FlatList, Keyboard, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { File } from 'expo-file-system';
-import { cacheDir } from './account';
+import { accountDir, cacheDir, partsIn, queueDir } from './account';
 import { basicAuth, dayLabel, speakerName, spoken } from './logic';
-import { bestLine, daysIn, momentsOf, peopleIn, pieces, showsWho, wordsOf } from './search';
-import { C } from './theme';
+import {
+  answerTo, asksSomething, bestLine, daysIn, locate, markedText, momentsOf, peopleIn, pieces, proofOf, questionFile, showsWho, wordsOf,
+} from './search';
+import { bornOn, coverLabel, isAmber, lengths, missingOf, onPhone, rowsOf, seconds, stripOf, summedUpTo, talksOf } from './story';
+import { C, T } from './theme';
 
 const cached = (pairing, path) => new File(cacheDir(pairing), `api-${path.replace(/[^a-z0-9-]/g, '_')}.json`);
 const readCache = (pairing, path) => { try { const f = cached(pairing, path); return f.exists ? JSON.parse(f.textSync()) : null; } catch { return null; } };
@@ -98,6 +101,9 @@ export function Results({ pairing, query, open }) {
       )}
       {data && (
         <View style={loading && s.faded}>
+          {state.q === q && !loading && !!data.passages?.length && asksSomething(data.searched ?? q) && (
+            <Answer key={`${q}|${off}`} pairing={pairing} question={q} data={data} open={open} />
+          )}
           {data.period && data.searched === '' ? <PeriodDays pairing={pairing} period={data.period} open={open} />
             : !moments.length && !error && (
               <View>
@@ -117,7 +123,7 @@ export function Results({ pairing, query, open }) {
 function Moment({ m, line, parts, me, open }) {
   const day = line.start.slice(0, 10), people = peopleIn(m.speakers, me);
   return (
-    <Pressable onPress={() => open({ day, from: line.start.slice(11) })} style={({ pressed }) => [s.result, pressed && s.faded]} accessibilityRole="button">
+    <Pressable onPress={() => open({ day, from: line.start.slice(11), find: line.text })} style={({ pressed }) => [s.result, pressed && s.faded]} accessibilityRole="button">
       <Text style={s.when}>{dayLabel(day)}, {line.start.slice(11, 16)}</Text>
       {!!people && <Text style={s.meta} numberOfLines={1}>{people}</Text>}
       <Text style={s.body} numberOfLines={3}>
@@ -136,67 +142,308 @@ function PeriodDays({ pairing, period, open }) {
   return days.map((d) => <DayHead key={d.day} day={d.day} info={d} open={open} />);
 }
 
-export const DayHead = ({ day, info, open }) => (
-  <Pressable onPress={info ? () => open({ day }) : undefined} style={s.dayHead} accessibilityRole={info ? 'button' : 'header'}>
-    <Text style={s.day}>{dayLabel(day)}</Text>
-    {info && <Text style={s.link}>{spoken(info.speech_seconds)}, lire ›</Text>}
-  </Pressable>
+// Seen, but said by the element around it.
+const SILENT = { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' };
+
+// What was recorded, from the first to the last hour, on one line; then a sentence for each kind of missing part.
+function Cover({ cover, silent }) {
+  const { fontScale } = useWindowDimensions();
+  const strip = useMemo(() => stripOf(cover), [cover]);
+  if (!strip) return null;
+  const half = 24 * fontScale;
+  return (
+    <View {...(silent ? SILENT : { accessible: true, accessibilityLabel: coverLabel(cover) })} style={s.cover}>
+      <View style={s.strip}>
+        {strip.parts.map(({ state, size }, i) => <View key={i} style={[{ flexGrow: size, flexBasis: 0 }, s[state], isAmber(state) && s.seen]} />)}
+      </View>
+      <View style={s.hours}>
+        <Text style={s.meta}>{strip.from}</Text>
+        {strip.hour && fontScale < 1.6 && <Text style={[s.meta, s.hour, { left: `${strip.hour.at * 100}%`, width: 2 * half, marginLeft: -half }]}>{strip.hour.text}</Text>}
+        <Text style={s.meta}>{strip.to}</Text>
+      </View>
+      {missingOf(cover).map(({ state, text }) => <Text key={state} style={isAmber(state) ? s.amber : s.meta}>{text}</Text>)}
+    </View>
+  );
+}
+
+// A button when there is something to open, plain text otherwise.
+const Row = ({ onPress, style, children, ...rest }) => (onPress
+  ? <Pressable onPress={onPress} style={({ pressed }) => [style, pressed && s.faded]} accessibilityRole="button" {...rest}>{children}</Pressable>
+  : <View style={style} accessible {...rest}>{children}</View>);
+
+// `info`: the day as the PC lists it. A silent day (silent_days) opens nothing; an older PC only gives the speech.
+export function DayHead({ day, info, open }) {
+  const facts = info && lengths(info), told = facts || info?.cover?.length, reads = info?.speech_seconds > 0;
+  const label = told && [`${dayLabel(day)}${facts ? `, ${facts}` : ''}.`, coverLabel(info.cover), reads && 'Lire.'].filter(Boolean).join(' ');
+  return (
+    <Row onPress={reads ? () => open({ day }) : undefined} style={s.dayBlock} accessibilityLabel={label || undefined} {...(!info && { accessibilityRole: 'header' })}>
+      <View style={s.dayHead}>
+        <Text style={s.day}>{dayLabel(day)}</Text>
+        {reads && <Text style={s.link}>{told ? 'Lire ›' : `${spoken(info.speech_seconds)}, lire ›`}</Text>}
+      </View>
+      {!!facts && <Text style={s.meta}>{facts}</Text>}
+      {!!told && <Cover cover={info.cover} silent />}
+    </Row>
+  );
+}
+
+// What was decided, or is to do, since that day: a tap opens the sentence.
+const Born = ({ title, items, go }) => items.length > 0 && (
+  <>
+    <Text style={s.heading} accessibilityRole="header">{title}</Text>
+    {items.map(({ text, source }, i) => {
+      const said = source?.date && source?.time;
+      return (
+        <Row key={i} onPress={said ? () => go(source) : undefined} style={s.entry} accessibilityHint={said ? 'Ouvre la phrase' : undefined}>
+          <Text style={s.item}>{text}</Text>
+          {said && <Text style={s.meta}>{source.time.slice(0, 5)} ›</Text>}
+        </Row>
+      );
+    })}
+  </>
 );
 
-// The full text of a day. `from`: opens at that time, what comes before is one tap away.
-export function Day({ pairing, date, from, onBack }) {
-  const { data, error, loading, load } = useApi(pairing, `day/${date}`);
-  const [start, setStart] = useState(from ?? null);
-  const list = useRef(null);
-  const all = data?.turns ?? [];
-  const opened = from ? Math.max(0, all.findLastIndex((t) => t[0] <= from)) : -1; // marked, so the eye finds it
-  const turns = useMemo(() => all.slice(start ? opened : 0), [data, start]);
+const LEAD = 90; // characters kept before a sentence deep in what someone was saying: it must be on the screen
+const shortened = (before) => (before.length > LEAD + 30 ? `… ${before.slice(before.indexOf(' ', before.length - LEAD) + 1)}` : before);
 
+// Where the page starts: { first: row, marks: [{ i, a, b }] of the sentence, opened: turn to show when there is none }.
+function startOf(rows, turns, talks, place) {
+  const none = { first: 0, marks: [], opened: -1 };
+  if (!place || !rows.length) return none;
+  const rowOf = (test) => Math.max(0, rows.findIndex(test));
+  if (place.talk) return { ...none, first: rowOf((r) => r.talk?.id === place.talk) };
+  const at = seconds(place.from), marks = locate(turns, place.from, place.find);
+  const talk = !marks.length && talks.find((x) => seconds(x.e.start) === at);
+  if (talk) return { ...none, first: rowOf((r) => r.talk === talk) };
+  const opened = marks.length ? marks[0].i : Math.max(0, turns.findLastIndex((t) => seconds(t[0]) <= at));
+  const first = rowOf((r) => r.i === opened);
+  return { first: rows[first - 1]?.kind === 'talk' ? first - 1 : first, marks, opened: marks.length ? -1 : opened };
+}
+
+// A day: what was recorded, its discussions, what came out of it, then the full text. Opened `from` a time, or on
+// a sentence (`find`), the list starts there: the height of far rows is unknown, a jump could land elsewhere.
+export function Day({ pairing, date, from, find, board, open, onBack }) {
+  const { data, error, loading, load } = useApi(pairing, `day/${date}`);
+  const [place, setPlace] = useState(from ? { from, find } : null); // or { talk }; `inside`: reached from this page
+  const turns = data?.turns ?? [];
+  const listed = useMemo(() => readCache(pairing, 'days')?.days?.find((d) => d.day === date), [data]);
+  const waiting = useMemo(() => onPhone(partsIn(queueDir(pairing)), date), [data]);
+  const talks = useMemo(() => talksOf(board, date), [board, date]);
+  const { decided, todo } = useMemo(() => bornOn(board, date), [board, date]);
+  const rows = useMemo(() => rowsOf(turns, { ...data, talks }), [data, talks]);
+  const { first, marks, opened } = useMemo(() => startOf(rows, turns, talks, place), [rows, place]);
+  const shown = useMemo(() => rows.slice(first), [rows, first]);
+  const summed = summedUpTo(board, date, turns);
+
+  const back = place?.inside ? () => setPlace(null) : onBack;
+  useEffect(() => { // added after the one of the dashboard, so called first
+    if (!place?.inside) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setPlace(null); return true; });
+    return () => sub.remove();
+  }, [place]);
+  const go = (source) => (source.date === date ? setPlace({ from: source.time, find: source.text, inside: true })
+    : open?.({ day: source.date, from: source.time, find: source.text }));
+
+  const facts = data && lengths({ ...data, speech_seconds: listed?.speech_seconds });
+  const summary = rows.length > 0 && (
+    <>
+      {talks.length > 0 && <Text style={s.heading} accessibilityRole="header">Discussions</Text>}
+      {talks.map(({ id, e, hours }) => {
+        const others = (e.people ?? []).filter((n) => n !== data.me).map((n) => speakerName(n));
+        return (
+          <Row key={id} onPress={() => setPlace({ talk: id, inside: true })} style={s.entry}>
+            <Text style={s.strong}>{e.title}</Text>
+            <Text style={s.meta}>{hours}{others.length > 0 && `, avec ${others.join(', ')}`}</Text>
+          </Row>
+        );
+      })}
+      <Born title="Décidé" items={decided} go={go} />
+      <Born title="À faire" items={todo} go={go} />
+      {summed && <Text style={s.note}>Résumé jusqu’à {summed}.{['missing', 'refused'].includes(board.ai) ? '' : ' La suite arrive.'}</Text>}
+      {talks.length > 0 && <Text style={s.note}>Tout n’est pas résumé : les bavardages et le privé restent seulement dans le texte.</Text>}
+      {talks.length + decided.length + todo.length > 0 && <Text style={s.heading} accessibilityRole="header">Tout le texte</Text>}
+    </>
+  );
   return (
-    <FlatList ref={list} data={turns} keyExtractor={(t, i) => t[0] + i} contentContainerStyle={s.content}
-      refreshing={loading && !!data} onRefresh={load} initialNumToRender={20}
+    <FlatList key={place ? place.talk ?? `${place.from}${place.find ?? ''}` : 'day'} data={shown} keyExtractor={(row, i) => `${row.kind}${row.i ?? `-${first + i}`}`}
+      contentContainerStyle={s.content} refreshing={loading && !!data} onRefresh={load} initialNumToRender={20}
       ListHeaderComponent={
         <View>
-          <Pressable onPress={onBack} style={s.back} hitSlop={12} accessibilityRole="button"><Text style={s.link}>‹ Retour</Text></Pressable>
+          <Pressable onPress={back} style={s.back} accessibilityRole="button"><Text style={s.link}>‹ Retour</Text></Pressable>
           <Text style={s.title} accessibilityRole="header">{dayLabel(date)}</Text>
           {error && <Text style={s.warn}>{error}</Text>}
-          {start && <Pressable onPress={() => setStart(null)} style={s.back} accessibilityRole="button"><Text style={s.link}>Lire depuis le début de la journée</Text></Pressable>}
+          {place ? <Pressable onPress={() => setPlace(null)} style={s.action} accessibilityRole="button"><Text style={s.link}>Voir toute la journée</Text></Pressable> : (
+            <>
+              {!!facts && <Text style={s.meta}>{facts}</Text>}
+              <Cover cover={data?.cover} />
+              {waiting && <Text style={s.amber}>{waiting}</Text>}
+              {summary}
+            </>
+          )}
           <Text style={s.meta}>Texte automatique : des mots et des noms peuvent être faux.</Text>
         </View>
       }
-      ListEmptyComponent={!error && <Text style={s.empty}>{loading ? 'Chargement…' : 'Aucune parole ce jour-là.'}</Text>}
-      renderItem={({ item, item: [time, who, text] }) => (
-        <View style={[s.turn, item === all[opened] && s.opened]}>
-          <Text style={s.meta}><Text style={who === data.me ? s.me : s.who}>{speakerName(who, data.me)}</Text>  {time.slice(0, 5)}</Text>
-          <Text style={s.body} selectable>{text}</Text>
-        </View>
-      )} />
+      ListEmptyComponent={!error && <Text style={s.nothing}>{loading ? 'Chargement…' : 'Aucune parole ce jour-là.'}</Text>}
+      renderItem={({ item, index }) => {
+        if (item.kind === 'gap') return <Text style={[isAmber(item.state) ? s.amber : s.meta, s.gap]}>{item.text}</Text>;
+        if (item.kind === 'talk') return <View style={s.talk}><Text style={s.head} accessibilityRole="header">{item.talk.e.title}</Text><Text style={s.meta}>{item.talk.hours}</Text></View>;
+        const [time, who, text] = item.turn, mark = marks.find((x) => x.i === item.i);
+        return (
+          <View style={[s.turn, (mark || item.i === opened) && s.opened]}>
+            <Text style={s.meta}><Text style={who === data.me ? s.me : s.who}>{speakerName(who, data.me)}</Text>  {time.slice(0, 5)}</Text>
+            <Text style={s.body} selectable>
+              {mark ? <>{index < 2 ? shortened(text.slice(0, mark.a)) : text.slice(0, mark.a)}<Text style={s.mark}>{text.slice(mark.a, mark.b)}</Text>{text.slice(mark.b)}</> : text}
+            </Text>
+          </View>
+        );
+      }} />
+  );
+}
+
+// --- "Répondre à ma question" ----------------------------------------------------------------
+const ANSWER_MS = 60000;
+const NO_REPLY = 'Ton PC n’a pas répondu. Il doit être allumé et à jour.';
+const REFUSALS = {
+  missing: 'Aucune IA n’est branchée. Branche la tienne dans Profil, Mon IA.',
+  refused: 'Ton IA refuse : clé invalide ou plus de crédit.',
+  limit: 'Ton IA a atteint sa limite pour le moment. Réessaie plus tard.',
+  failed: 'Ton IA n’a pas réussi à répondre. Réessaie.',
+};
+
+// A file in the folder of the account on the PC. Without an answer: status null.
+async function folder(pairing, method, name, { body, ms = 10000 } = {}) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), ms);
+  try {
+    const r = await fetch(pairing.url + name, {
+      method, body, signal: abort.signal, headers: { Authorization: basicAuth(pairing.user, pairing.password), 'Cache-Control': 'no-cache' },
+    });
+    return { ok: r.ok, status: r.status, text: r.ok && method === 'GET' ? await r.text() : '' };
+  } catch {
+    return { ok: false, status: null, text: '' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Nothing of a question stays on the PC once it is over. The next question waits for that: it would be erased too.
+let cleaned = Promise.resolve();
+const clean = (pairing) => { cleaned = cleaned.then(() => Promise.all(['question.json', 'answer.json'].map((name) => folder(pairing, 'DELETE', name)))); };
+
+// The PC gives the passages to the AI of the person, which answers with the lines that prove it.
+// Only on request, and never kept on the phone. Unmounted (new query, other account): cancelled.
+function Answer({ pairing, question, data, open }) {
+  const [state, setState] = useState({}); // { waiting } | { note } | { none } | { text, sources }
+  const asked = new File(accountDir(pairing), 'asked');
+  const [used, setUsed] = useState(() => asked.exists);
+  const running = useRef(null); // the id of the question under way
+  const stop = () => { if (running.current) clean(pairing); running.current = null; };
+  useEffect(() => stop, []);
+
+  const send = async () => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, mine = () => running.current === id;
+    Keyboard.dismiss();
+    running.current = id;
+    setState({ waiting: true });
+    if (!used) { asked.writeSync(''); setUsed(true); }
+    await cleaned;
+    if (!mine()) return;
+    const until = Date.now() + ANSWER_MS;
+    const put = await folder(pairing, 'PUT', 'question.json', { body: questionFile(id, question, data) });
+    let answer = put.ok ? null : { note: put.status === 401 ? 'Identifiant refusé : relie à nouveau ton PC.' : NO_REPLY };
+    while (mine() && !answer) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const got = mine() ? await folder(pairing, 'GET', 'answer.json', { ms: Math.max(1000, until - Date.now()) }) : {};
+      answer = (got.ok && answerTo(id, got.text)) || (Date.now() > until ? { note: NO_REPLY } : null);
+    }
+    if (!mine()) return;
+    stop();
+    setState(answer.error ? { note: REFUSALS[answer.error] ?? REFUSALS.failed }
+      : { ...answer, sources: answer.sources?.map((x) => ({ ...x, said: proofOf(answer, x) })) });
+  };
+
+  const { waiting, note, none, text, sources } = state;
+  const marked = text ? markedText(state) : [];
+  return (
+    <View style={s.answer} accessibilityLiveRegion="polite">
+      {waiting && <Text style={s.item}>Ton IA lit ces passages…</Text>}
+      {note && <Text style={s.amber}>{note}</Text>}
+      {none && <Text style={s.item}>Je ne l’ai pas trouvé dans tes enregistrements.</Text>}
+      {text && (
+        <>
+          <Text style={s.lead} selectable accessibilityLabel={marked.map((x) => x.text ?? ` (source ${x.n})`).join('')}>
+            {marked.map((x, i) => x.text ?? <Text key={i} style={s.number}> [{x.n}]</Text>)}
+          </Text>
+          {sources.map(({ n, start, who, said }) => (
+            <Row key={n} onPress={() => open({ day: start.slice(0, 10), from: start.slice(11), find: said })} style={s.source} accessibilityHint="Ouvre la phrase">
+              <Text style={s.meta}><Text style={s.number}>[{n}]</Text> {speakerName(who, data.me)}, {dayLabel(start.slice(0, 10)).toLowerCase()}, {start.slice(11, 16)}</Text>
+              <Text style={s.item} numberOfLines={3}>{said}</Text>
+            </Row>
+          ))}
+          <Text style={s.meta}>Réponse automatique : vérifie la phrase.</Text>
+        </>
+      )}
+      {!waiting && !none && !text && (
+        <>
+          <Row onPress={send} style={s.button}><Text style={s.link}>{note ? 'Réessayer' : 'Répondre à ma question'}</Text></Row>
+          {!used && <Text style={s.meta}>Ta question et ces passages partent chez ton IA.</Text>}
+        </>
+      )}
+    </View>
   );
 }
 
 const s = StyleSheet.create({
   content: { paddingTop: 16, paddingHorizontal: 20, paddingBottom: 40 },
-  title: { color: C.text, fontSize: 30, fontWeight: '700', letterSpacing: -0.6, marginBottom: 8 },
-  back: { alignSelf: 'flex-start', paddingVertical: 8 },
-  link: { color: C.link, fontSize: 15, fontWeight: '500' },
-  search: { minHeight: 44, paddingVertical: 10, borderRadius: 10, backgroundColor: C.raised, color: C.text, fontSize: 16, paddingHorizontal: 14, marginBottom: 6 },
+  title: { ...T.title, color: C.text, marginBottom: 4 },
+  heading: { ...T.head, color: C.text, marginTop: 20, marginBottom: 4 },
+  head: { ...T.head, color: C.text },
+  back: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingRight: 16 },
+  link: { ...T.body, color: C.text, fontWeight: '600' },
+  search: { minHeight: 44, paddingVertical: 10, borderRadius: 10, backgroundColor: C.raised, color: C.text, fontSize: T.body.fontSize, paddingHorizontal: 14, marginBottom: 6 },
   result: { paddingVertical: 14, gap: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: C.line2 },
-  when: { color: C.text, fontSize: 15, fontWeight: '600' },
+  when: { ...T.body, color: C.text, fontWeight: '600' },
   hit: { color: C.text, fontWeight: '600' },
   action: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' },
   chip: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', maxWidth: '100%', marginVertical: 6, borderRadius: 10, backgroundColor: C.raised, paddingLeft: 14 },
-  chipText: { color: C.text, fontSize: 15, fontWeight: '500', flexShrink: 1 },
+  chipText: { ...T.body, color: C.text, fontWeight: '500', flexShrink: 1 },
   chipOff: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  chipCross: { color: C.dim, fontSize: 14 },
-  dayHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44, marginTop: 14 },
-  day: { color: C.text, fontSize: 17, fontWeight: '600' },
+  chipCross: { ...T.small, color: C.dim },
+  dayBlock: { marginTop: 14, minHeight: 44, justifyContent: 'center' },
+  dayHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  day: { ...T.head, color: C.text, flexShrink: 1 },
+  cover: { marginTop: 8, marginBottom: 4 },
+  strip: { flexDirection: 'row', height: 12 },
+  // The states of the strip. Nothing for 'off': it stays empty.
+  voice: { backgroundColor: C.soft },
+  quiet: { backgroundColor: C.line3 },
+  missing: { backgroundColor: C.amber },
+  failed: { backgroundColor: C.amber },
+  empty: { backgroundColor: C.amber },
+  waiting: { borderWidth: 1.5, borderColor: C.amber },
+  seen: { minWidth: 4 },
+  hours: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 2 },
+  hour: { position: 'absolute', textAlign: 'center' },
+  entry: { minHeight: 44, paddingVertical: 6, justifyContent: 'center' },
+  strong: { ...T.body, color: C.text, fontWeight: '600' },
+  item: { ...T.body, color: C.soft },
+  lead: { ...T.body, color: C.text },
+  note: { ...T.small, color: C.dim, marginTop: 12 },
+  gap: { paddingVertical: 12 },
+  talk: { marginTop: 20, paddingBottom: 4 },
   turn: { paddingVertical: 10, gap: 2 },
-  opened: { marginLeft: -12, paddingLeft: 10, borderLeftWidth: 2, borderColor: C.accent },
+  opened: { marginLeft: -12, paddingLeft: 10, borderLeftWidth: 2, borderColor: C.text },
+  mark: { color: C.text, fontWeight: '600', backgroundColor: C.line2 },
   who: { color: C.soft, fontWeight: '600' },
-  me: { color: C.link, fontWeight: '600' },
-  body: { color: C.soft, fontSize: 16, lineHeight: 24 },
-  meta: { color: C.dim, fontSize: 14, lineHeight: 20 },
-  warn: { color: C.amber, fontSize: 14, lineHeight: 20, marginVertical: 8 },
-  empty: { color: C.dim, fontSize: 16, marginTop: 24 },
+  me: { color: C.text, fontWeight: '600' },
+  body: { ...T.body, color: C.soft, lineHeight: 24 },
+  meta: { ...T.small, color: C.dim },
+  amber: { ...T.small, color: C.amber },
+  warn: { ...T.small, color: C.amber, marginVertical: 8 },
+  nothing: { ...T.body, color: C.dim, marginTop: 24 },
+  answer: { marginTop: 8, marginBottom: 4, gap: 8 },
+  number: { color: C.dim, fontWeight: '600' },
+  source: { minHeight: 44, justifyContent: 'center', borderLeftWidth: 2, borderColor: C.line3, paddingLeft: 12, paddingVertical: 4 },
+  button: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', borderWidth: 1, borderColor: C.box, borderRadius: 10, paddingHorizontal: 16, paddingVertical: 8 },
   faded: { opacity: 0.6 },
 });

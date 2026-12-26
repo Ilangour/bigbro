@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bestLine, daysIn, momentsOf, peopleIn, pieces, showsWho, wordsOf } from './search.js';
+import {
+  answerTo, asksSomething, bestLine, daysIn, locate, markedText, momentsOf, peopleIn, pieces, proofOf, questionFile, showsWho, wordsOf,
+} from './search.js';
 
 const passage = (start, score, ...lines) => ({ start, score, text: [start.slice(0, 16), ...lines].join('\n') });
 const hits = (text, query) => pieces(text, wordsOf(query)).filter((p) => p.hit).map((p) => p.text);
@@ -79,4 +81,69 @@ test('days of a period', () => {
   const days = ['2026-12-21', '2026-12-20', '2026-12-14', '2026-12-13'].map((day) => ({ day }));
   assert.deepEqual(daysIn(days, { since: '2026-12-14', until: '2026-12-20' }).map((d) => d.day), ['2026-12-20', '2026-12-14']);
   assert.deepEqual(daysIn(days, { since: '2026-12-20T17:00', until: '2026-12-21T04:00' }).map((d) => d.day), ['2026-12-20']);
+});
+
+const day = [
+  ['10:03:30', 'leo', 'Bon. On verra demain pour les vitres. Alors, je reprends la liste.'],
+  ['10:04:40', 'leo', 'Il faut commander douze panneaux avant'],
+  ['10:05:41', 'leo', 'la fin du mois. Sinon on attend mars.'],
+  ['10:06:00', 'nora', 'D’accord.'],
+  ['10:06:00', 'leo', 'Très bien.'],
+  ['10:30:00', 'leo', 'On verra demain pour les vitres.'],
+];
+const said = (from, find) => locate(day, from, find).map(({ i, a, b }) => [i, day[i][2].slice(a, b)]);
+
+test('the exact sentence, 45 s after the start of its passage', () => {
+  assert.deepEqual(said('10:03:55', 'il faut commander douze panneaux, avant la fin du mois ! Sinon on attend mars.'),
+    [[1, 'Il faut commander douze panneaux avant'], [2, 'la fin du mois.']]);
+  assert.deepEqual(said('10:03:30', 'On verra demain pour les vitres. Alors, je reprends'), [[0, 'On verra demain pour les vitres.']]);
+  assert.deepEqual(said('10:29:50', '… demain pour les vitres.'), [[5, 'demain pour les vitres.']]);
+});
+
+test('short words, same second, sentence that is not there', () => {
+  assert.deepEqual(said('10:06:00', 'D’accord.'), [[3, 'D’accord.']]);
+  assert.deepEqual(said('10:06:00', 'Très bien.'), [[4, 'Très bien.']]);
+  assert.deepEqual(said('10:06:00', 'Oui. Très bien.'), []);
+  assert.deepEqual(said('10:03:30', 'On achète du sable et du gravier.'), []);
+  assert.deepEqual(said('10:08:00', 'On verra demain pour les vitres.'), []); // more than 90 s later
+  assert.deepEqual(said('10:03:30', undefined), []);
+  assert.deepEqual(locate([], '10:00:00', 'On verra demain.'), []);
+});
+
+test('the question sent to the PC', () => {
+  assert.equal(asksSomething('prix du devis'), true);
+  assert.equal(asksSomething('le devis ?'), false);
+  const passages = Array.from({ length: 40 }, (_, i) => ({ file: 'f', score: 1, start: `s${i}`, end: 'e', text: 'x' }));
+  const file = JSON.parse(questionFile('1', 'é'.repeat(300), { me: 'leo', passages }, new Date(0)));
+  assert.deepEqual(Object.keys(file), ['id', 'at', 'question', 'me', 'passages']);
+  assert.equal(file.question.length, 200);
+  assert.deepEqual([file.passages.length, file.passages[0]], [30, { start: 's0', end: 'e', text: 'x' }]);
+  const heavy = questionFile('1', 'q', { me: 'leo', passages: passages.map((p) => ({ ...p, text: 'é'.repeat(10000) })) });
+  assert.ok(Buffer.byteLength(heavy) <= 200000);
+  assert.equal(JSON.parse(heavy).passages.length, 9);
+});
+
+test('only the answer to this question is read', () => {
+  const file = { id: 'a', text: 'Lundi [1].', sources: [{ n: 1, start: '2026-12-22 10:00:00', who: 'leo', text: 'Lundi.' }] };
+  assert.equal(answerTo('b', JSON.stringify(file)), null);
+  assert.equal(answerTo('a', JSON.stringify(file).slice(0, 30)), null);
+  assert.equal(answerTo('a', 'null'), null);
+  assert.deepEqual(answerTo('a', JSON.stringify(file)), { text: file.text, sources: file.sources });
+  assert.deepEqual(answerTo('a', '{"id":"a","none":true}'), { none: true });
+  assert.deepEqual(answerTo('a', '{"id":"a","error":"limit"}'), { error: 'limit' });
+  assert.deepEqual(answerTo('a', '{"id":"a"}'), { error: 'failed' });
+});
+
+test('marks are tied to their source', () => {
+  const sources = [{ n: 1 }, { n: 2 }];
+  assert.deepEqual(markedText({ text: 'Lundi [1], chez Nora [1, 2][3].', sources }),
+    [{ text: 'Lundi' }, { n: 1 }, { text: ', chez Nora' }, { n: 1 }, { n: 2 }, { text: '.' }]);
+  assert.deepEqual(markedText({ text: 'Rien.', sources: [] }), [{ text: 'Rien.' }]);
+});
+
+test('a long line shows the sentence that proves the answer', () => {
+  const source = { n: 2, start: '2026-12-22 10:00:00', who: null, text: 'Bon, on avance. La remorque est chez Paul. Le devis du vitrier est arrivé hier. On mange ?' };
+  const answer = { text: 'La remorque est chez Paul [1]. Le devis est bien arrivé [1][2].', sources: [{ n: 1 }, source] };
+  assert.equal(proofOf(answer, source), 'Le devis du vitrier est arrivé hier. On mange ?');
+  assert.equal(proofOf({ text: '[2]', sources: [source] }, source), source.text);
 });
