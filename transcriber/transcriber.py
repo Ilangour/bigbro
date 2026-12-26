@@ -460,18 +460,22 @@ def transcribe(whisper, audio, chunks):
         features, window = encoded, list(window)
         aligned = [{"seek": seek, "start": s.start, "end": s.end, "tokens": s.tokens} for s in window]
         frames = min(whisper.feature_extractor.nb_max_frames, len(speech) // whisper.feature_extractor.hop_length - seek)
-        last = whisper.add_word_timestamps([aligned], tokenizer, features, frames, options.prepend_punctuations,
-                                           options.append_punctuations, last)
+        try:
+            last = whisper.add_word_timestamps([aligned], tokenizer, features, frames, options.prepend_punctuations,
+                                               options.append_punctuations, last)
+        except Exception as e:  # e.g. a last window of 10 ms (faster-whisper #1460). Only `unheard` needs the words:
+            # never lose the text for them, not even on a MemoryError
+            log.warning("Words not aligned after %.0f s of speech, segment bounds used (%s)", seek / 100, type(e).__name__)
         for s, a in zip(window, aligned):
             if not any(c.isalnum() for c in s.text):  # "..." = noise taken for speech
                 continue
+            start, end = in_file.get_original_time(s.start), in_file.get_original_time(s.end, is_end=True)
             words = []
-            for w in a["words"]:
+            for w in a.get("words", []):
                 chunk = in_file.get_chunk_index((w["start"] + w["end"]) / 2)
                 words.append((in_file.get_original_time(w["start"], chunk), in_file.get_original_time(w["end"], chunk)))
-            segments.append({"start": round(in_file.get_original_time(s.start), 2),
-                             "end": round(in_file.get_original_time(s.end, is_end=True), 2),
-                             "speaker": None, "text": s.text.strip(), "words": words})
+            segments.append({"start": round(start, 2), "end": round(end, 2),
+                             "speaker": None, "text": s.text.strip(), "words": words or [(start, end)]})
     return segments
 
 

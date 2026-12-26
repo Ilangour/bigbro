@@ -21,6 +21,31 @@ assert unheard([(0, 10), (30, 40)], [(4, 5), (28, 36)]) == [[0, 4], [5, 10], [36
 assert unheard([(5, 9)], []) == [[5, 9]] and unheard([], [(0, 1)]) == []
 print("ok unheard")
 
+# Word times are only for `unheard`: when they cannot be computed, the transcript is written all the same
+from types import SimpleNamespace as NS
+import numpy as np
+from transcriber import transcribe
+class FakeWhisper:
+    hf_tokenizer = NS(token_to_id=lambda _: 0)
+    model = NS(is_multilingual=True)
+    feature_extractor = NS(nb_max_frames=3000, hop_length=160)
+    def encode(self, features): return features
+    def transcribe(self, speech, **_):
+        def found():  # two windows, the second one of 10 ms
+            for seek, text in ((0, " Le bateau rentre."), (3000, " Merci.")):
+                self.encode(seek)
+                yield NS(seek=seek, start=seek / 100, end=seek / 100 + 2, text=text, tokens=[1])
+        return found(), NS(transcription_options=NS(prepend_punctuations="", append_punctuations=""))
+    def add_word_timestamps(self, segments, tokenizer, encoded, frames, prepend, append, last):
+        assert encoded == segments[0][0]["seek"]  # the words are aligned on their own window
+        if frames < 2:
+            raise IndexError("boolean index did not match")  # what faster-whisper 1.2.1 does
+        segments[0][0]["words"] = [{"start": 0.5, "end": 1.5}]
+        return 1.5
+got = transcribe(FakeWhisper(), np.zeros(3001 * 160, dtype="float32"), [{"start": 0, "end": 3001 * 160}])
+assert [(s["text"], s["words"]) for s in got] == [("Le bateau rentre.", [(0.5, 1.5)]), ("Merci.", [(30.0, 32.0)])], got
+print("ok words not aligned")
+
 # Recognition of known voices
 import numpy as np
 from transcriber import name_speakers
