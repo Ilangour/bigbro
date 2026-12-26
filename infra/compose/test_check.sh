@@ -3,7 +3,7 @@
 T=$(mktemp -d) || exit 2
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/compose/secrets" "$T/bin"
-cp "$(dirname "$0")/check.sh" "$T/compose/" || exit 2
+cd "$(dirname "$0")" && cp check.sh add-user.sh tailscale.sh "$T/compose/" || exit 2
 echo http://example.invalid/x > "$T/compose/secrets/ntfy-url"
 cat > "$T/bin/docker" <<'F'
 #!/bin/sh
@@ -23,7 +23,7 @@ chmod +x "$T"/bin/*
 
 D=$T/data bad=0
 fresh() { rm -rf "$D" "$T/curls" "$T/offline" "$T/down"; mkdir -p "$D/inbox/mia" "$D/transcripts/mia" "$D/failed/mia" "$D/dashboard/mia"; }
-check() { HOME=$T PATH=$T/bin:/usr/bin:/bin DATA_DIR=$D sh "$T/compose/check.sh" > "$T/out" 2>&1; code=$?; }
+check() { HOME=$T PATH=$T/bin:/usr/bin:/bin DATA_DIR=${1-$D} bash "$T/compose/check.sh" > "$T/out" 2>&1; code=$?; }
 alerts() { if [ -f "$T/curls" ]; then wc -l < "$T/curls"; else echo 0; fi; }
 is() { if [ "$2" -eq "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2, expected $3"; cat "$T/out"; bad=1; fi; }
 part() { echo x > "$D/inbox/mia/2026-12-25_09-00-00 $1.m4a"; touch -d "$2" "$D/inbox/mia/2026-12-25_09-00-00 $1.m4a"; }
@@ -77,4 +77,14 @@ is "AI refused: the app tells" $code 0
 fresh; rm "$T/compose/secrets/ntfy-url"; part 1 '2 hours ago'; check
 is "no phone alerts set up: still printed" $code 1
 is "and nothing sent" "$(alerts)" 0
+
+# The same data as docker compose: DATA_DIR of .env, unless the environment has one
+fresh; mkdir -p "$T/empty/inbox" "$T/empty/transcripts"; echo x > "$D/failed/mia/a.m4a"
+printf '%s\n' 'OTHER=private' "DATA_DIR=\"$D\"  # the big disk" > "$T/compose/.env"; check ''
+is "DATA_DIR of the settings file" "$(grep -c '^1 recording(s) in data/failed' "$T/out")" 1
+is "the settings are not printed" "$(grep -c private "$T/out")" 0
+check "$T/empty"
+is "the environment wins" $code 0
+HOME=$T PATH=$T/bin:/usr/bin:/bin DATA_DIR='' bash "$T/compose/add-user.sh" lea > "$T/out" 2>&1
+is "a new user, in that folder" "$(find "$D/inbox/lea" -maxdepth 0 | wc -l)" 1
 exit $bad

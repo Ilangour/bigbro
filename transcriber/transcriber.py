@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -43,11 +44,12 @@ DIAR_REVISION = "8a527374977391da736e0daaef26855d949d9685"
 AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".ogg", ".opus"}
 POLL_S = 30
 SPLIT_S = int(os.environ.get("SPLIT_S", 900))  # duration of one part: PART_S in app/logic.js, Audio Memos "Split" setting
-TICK_S = 24 * 3600  # time left to tick the recordings to keep, once transcribed
+TICK_S = 24 * 3600  # time left to change one's mind before an audio is deleted
 PART_NAME = re.compile(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d \d{1,4}\.m4a")  # partName in app/logic.js
 MAX_ATTEMPTS = 3  # a recording that stops the process (memory limit) this many times is set aside
 PASSING = {errno.ENOSPC, errno.EDQUOT, errno.EIO}  # the disk's fault, not the recording's: tried again later
 MIN_FREE = 50_000_000  # bytes: below, no hours of computing for a transcript that could not be written
+FSYNC_S = 5  # a recording received is forced to the disk within this time
 STABLE_S = 30  # Apache shows a file only once fully received (webdav/httpd.conf): a short margin is enough
 
 log = logging.getLogger("transcriber")
@@ -325,11 +327,17 @@ def move_to_owner_folders():
 # --- What each person asks from the app: which audio to keep, what to erase -----------------
 # The app writes in their upload folder: settings.json {"audio": "keep" or "delete", "since": date or null,
 # "keep": [names]} and erase-*.json {"names": [names]}. audios.json tells it what is here.
-# Without settings nothing is ever deleted.
+# Without settings nothing is ever deleted. data/leaving/<owner>.json {name: time} keeps since when each audio has to
+# leave: every deletion can be called off for TICK_S, whatever made it due.
 
 def upload_folder(owner):
     """Same rule as dashboard.py: the top of the inbox is for the single-user login."""
     return INBOX / owner if (INBOX / owner).is_dir() else INBOX
+
+
+def upload_folders(owner):
+    """All those whose files are theirs: a phone paired before add-user.sh still sends to the top of the inbox."""
+    return [INBOX / owner] + ([INBOX] if owner == DEFAULT_OWNER else [])
 
 
 def write(path, text):
@@ -351,21 +359,27 @@ def write(path, text):
 def names_in(kind, owner):
     """Names kept in data/<kind>/<owner>.txt: "erased" (audio and text) or "deleted" (audio only)."""
     try:
-        return set((DATA / kind / f"{owner}.txt").read_text().splitlines())
+        return set((DATA / kind / f"{owner}.txt").read_text(errors="replace").splitlines()) - {""}
     except FileNotFoundError:
         return set()
 
 
 def remember(kind, owner, names):
+    """Adds names there. Whole lines only, on the disk when it returns: dashboard.py takes a cut or empty name for
+    a recording of any date. A last line cut by an earlier version is dropped: what asked for it is asked again."""
+    if not names:
+        return
     (DATA / kind).mkdir(exist_ok=True)
-    with open(DATA / kind / f"{owner}.txt", "a") as f:
-        f.writelines(f"{n}\n" for n in names)
+    file = DATA / kind / f"{owner}.txt"
+    known = file.read_text(errors="replace").split("\n")[:-1] if file.exists() else []
+    write(file, "".join(f"{n}\n" for n in dict.fromkeys([*known, *names]) if n))
 
 
 def erase(owner):
     """Erases the recordings asked for, audio and text. The search index follows the transcripts, the
     dashboard and the backup follow data/erased. A part that arrives later is dropped too (main)."""
-    for request in sorted(upload_folder(owner).glob("erase-*.json")):
+    folders = upload_folders(owner)
+    for request in sorted(f for folder in folders for f in folder.glob("erase-*.json")):
         try:
             names = [n for n in json.loads(request.read_text())["names"] if isinstance(n, str) and PART_NAME.fullmatch(n)]
         except (ValueError, KeyError, TypeError):
@@ -373,7 +387,7 @@ def erase(owner):
         remember("erased", owner, names)
         for name in names:
             stem = name.removesuffix(".m4a")
-            for f in (upload_folder(owner) / name, DONE / owner / name, FAILED / owner / name,
+            for f in (*(folder / name for folder in folders), DONE / owner / name, FAILED / owner / name,
                       FAILED / owner / f"{name}.error.txt", OUT / owner / f"{stem}.json", OUT / owner / f"{stem}.txt"):
                 f.unlink(missing_ok=True)
         request.unlink()  # last: a crash before this starts again
@@ -386,52 +400,85 @@ def settings_of(owner):
     try:
         s = json.loads((upload_folder(owner) / "settings.json").read_text())
         since = datetime.fromisoformat(s["since"]).timestamp() if s.get("since") else 0
-        return s.get("audio") == "delete", since, set(s.get("keep", []))
+        keep = s.get("keep", [])
+        if not isinstance(keep, list) or not all(isinstance(n, str) for n in keep):
+            raise ValueError("keep is not a list of names")
+        return s.get("audio") == "delete", since, set(keep)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False, 0, set()
 
 
-_transcripts = {}  # path -> (mtime, start, seconds): not read again at each round
+_transcripts = {}  # path -> what transcript_of() returns: not read again at each round
 
 
 def transcript_of(path):
-    """(time it was written, start, seconds) of a complete transcript, else None."""
+    """(time it was written, start, seconds, has it a text?, name of its audio) of a complete transcript, else None."""
     try:
         mtime = path.stat().st_mtime
         if _transcripts.get(path, (None,))[0] != mtime:
             d = json.loads(path.read_text())
             if not isinstance(d["segments"], list):
                 return None
-            _transcripts[path] = (mtime, d["started_at"], d["audio_seconds"])
+            _transcripts[path] = (mtime, d["started_at"], d["audio_seconds"], bool(d["segments"]), d.get("source"))
         return _transcripts[path]
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
+def leaving_since(owner, now):
+    """{name: time this audio was first seen having to leave}. What cannot be read, or is not in the past, is left
+    out: its 24 h start again."""
+    try:
+        seen = json.loads((DATA / "leaving" / f"{owner}.json").read_text())
+        return {n: t for n, t in seen.items() if type(t) in (int, float) and t <= now}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def expire(owner, now=None):
-    """Deletes the audio transcribed more than TICK_S ago, if this person chose so and did not tick it.
-    Never without its transcript. Returns the names whose audio must not be in the backup."""
+    """Deletes the audio that has had to leave for more than TICK_S: this person chose so, did not tick it, and its
+    own transcript has some text. Returns the names whose audio must not be in the backup."""
     now = now or time.time()
     delete, since, keep = settings_of(owner)
-    here, leaving, gone = [], [], []
-    for f in sorted((DONE / owner).glob("*")):
-        if f.suffix.lower() not in AUDIO_EXT:
-            continue
+    seen = leaving_since(owner, now)
+    here, leaving, fresh, gone = [], {}, [], []
+    audio = [f for f in sorted((DONE / owner).glob("*")) if f.suffix.lower() in AUDIO_EXT]
+    stems = [f.stem for f in audio]
+    for f in audio:
         done = transcript_of(OUT / owner / f"{f.stem}.json")
-        if delete and done and f.name not in keep and done[0] >= since:
-            if now - done[0] > TICK_S:
+        if done and done[4] != f.name and (done[4] is not None or stems.count(f.stem) > 1):
+            done = None  # the text of another audio: "a.m4a" says nothing of "a.wav"
+        text = done and done[3]
+        end = None
+        if delete and text and f.name not in keep and done[0] >= since:
+            first = seen.get(f.name, now)
+            end = max(done[0], first) + TICK_S
+            if now > end:
                 gone.append(f)
-                continue
-            leaving.append(f.name)
+            else:
+                leaving[f.name] = first
+                if now - done[0] <= TICK_S:  # else it only waits because the choice is recent: still in the backup
+                    fresh.append(f.name)
+        # For an empty transcript, "transcribed" would make an older app announce a deletion.
         here.append({"name": f.name, "start": done and done[1], "seconds": done and done[2],
-                     "transcribed": done and round(done[0] * 1000)})
+                     "transcribed": round(done[0] * 1000) if text else None,
+                     "leaves": end and round(end * 1000), "empty": bool(done and not text)})
+    try:
+        if leaving or gone or (DATA / "leaving" / f"{owner}.json").exists():
+            (DATA / "leaving").mkdir(exist_ok=True)
+            write(DATA / "leaving" / f"{owner}.json", json.dumps(leaving))  # ASCII: a name may not be valid UTF-8
+    except OSError as e:  # no trace of the choice, no deletion
+        log.warning("No audio deleted for %s: data/leaving cannot be written (%s)", owner, e.strerror)
+        gone = []
     if gone:
         remember("deleted", owner, [f.name for f in gone])
         for f in gone:
             f.unlink()
+        names = {f.name for f in gone}
+        here = [a for a in here if a["name"] not in names]
         log.info("Audio deleted after transcription for %s: %d", owner, len(gone))
     write(upload_folder(owner) / "audios.json", json.dumps({"audios": here}, ensure_ascii=False))
-    return leaving + sorted(names_in("deleted", owner))
+    return fresh + sorted(names_in("deleted", owner) - {a["name"] for a in here})
 
 
 def backup_patterns(owner, audio, erased):
@@ -444,12 +491,24 @@ def backup_patterns(owner, audio, erased):
         yield from (f"transcripts/{owner}/{quoted(name.removesuffix('.m4a'))}{ext}" for ext in (".json", ".txt"))
 
 
+def drop_cut_uploads(owner):
+    """What Apache leaves of an upload when it is killed: hidden, never finished (the phone sends the part again)."""
+    for f in [f for folder in upload_folders(owner) for f in folder.glob(".davfs.tmp*")]:
+        try:
+            if f.is_file() and time.time() - f.stat().st_mtime > 24 * 3600:
+                f.unlink()
+                log.info("Leftover of a cut upload deleted")
+        except OSError as e:
+            log.warning("Leftover of a cut upload not deleted (%s)", e.strerror)
+
+
 def tidy():
     """Applies the choices of everyone. A problem with one person never stops the others."""
     out, complete = [], True
     for owner in sorted({DEFAULT_OWNER, *(p.name for p in INBOX.glob("*") if p.is_dir() and OWNER.fullmatch(p.name))}):
         try:
             erase(owner)
+            drop_cut_uploads(owner)
             out += backup_patterns(owner, expire(owner), sorted(names_in("erased", owner)))
         except Exception:
             log.exception("Could not apply the choices of %s", owner)
@@ -645,10 +704,46 @@ def handle(owner, path, attempts, work):
         log.warning("%s/%s waits, tried again later (%s: %s)", owner, path.name, type(e).__name__, e)
 
 
+def to_disk(known):
+    """Forces each new recording of the inbox to the disk, once: Apache does not, and the phone has already deleted
+    its copy. Neither reads nor moves anything. known: those already done; returns those there now."""
+    here = set()
+    for _, path in pending():
+        try:
+            st = path.stat()
+            key = (path, st.st_ino, st.st_mtime_ns)
+            here.add(key)
+            if key in known:
+                continue
+            for p in (path, path.parent):
+                fd = os.open(p, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+        except FileNotFoundError:  # erased, or already transcribed
+            pass
+        except OSError as e:  # once: a second fsync would say yes without having written anything
+            log.warning("A recording may not be on the disk yet (%s)", e.strerror)
+    return here
+
+
+def keep_to_disk():
+    """In its own thread: transcribing a part takes minutes."""
+    known, pause = set(), threading.Event()
+    while True:
+        try:
+            known = to_disk(known)
+        except Exception as e:
+            log.warning("Inbox not looked at (%s)", type(e).__name__)
+        pause.wait(FSYNC_S)
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     os.nice(10)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # docker stop: not an attempt that failed
+    threading.Thread(target=keep_to_disk, daemon=True).start()
     move_to_owner_folders()  # first, before the models load: the RAG finds the files at their new place
     from faster_whisper import WhisperModel
     logging.getLogger("httpx").setLevel(logging.WARNING)  # otherwise one line per download request

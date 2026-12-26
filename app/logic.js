@@ -51,12 +51,49 @@ export function accountName(p) {
   return `${who ? who[0].toUpperCase() + who.slice(1) : 'Propriétaire du PC'}, sur ${/^[\d.]+$/.test(host) ? host : host.split('.')[0]}`;
 }
 
-// When the PC deletes this audio (same rule as expire() in transcriber.py): "dans 5 h"; null if it does not.
+// --- What becomes of the audio on the PC (settings.json, applied by expire() in transcriber.py) ---
+const TICK_MS = 24 * 36e5;
+// An up-to-date PC says itself when each audio leaves (`leaves`, null if it does not): 24 h after it was first seen
+// having to. An older one deletes 24 h after the transcription, so at once what is older.
+export const givesTime = (audios) => audios.some((a) => 'leaves' in a);
+
+// When the PC deletes this audio: "dans 5 h"; null if it does not.
 export function deletedOn(audio, { audio: choice, since, keep }, now = Date.now()) {
   if (choice !== 'delete' || !audio.transcribed || keep.includes(audio.name) || (since && audio.transcribed < Date.parse(since))) return null;
-  const hours = Math.ceil((audio.transcribed - now) / 36e5) + 24;
+  // `leaves` still null: the choice has just changed and the PC has not answered yet.
+  const at = 'leaves' in audio ? audio.leaves ?? now + TICK_MS : audio.transcribed + TICK_MS;
+  const hours = Math.ceil((at - now) / 36e5);
   return hours > 0 ? `dans ${hours} h` : 'd’un moment à l’autre';
 }
+
+// The same in words, with the reason when it is kept.
+export function audioFate(audio, settings, now = Date.now()) {
+  const end = deletedOn(audio, settings, now);
+  if (settings.audio !== 'delete') return '';
+  if (end) return `supprimé ${end}`;
+  if (settings.keep.includes(audio.name)) return 'gardé';
+  if (audio.empty) return 'gardé, aucun mot écrit';
+  return audio.transcribed ? 'gardé, plus ancien que ton choix' : 'gardé, pas de texte';
+}
+
+// Those only kept because they are older than the choice.
+export const olderAudios = (audios, settings) =>
+  audios.filter((a) => settings.since && !deletedOn(a, settings) && deletedOn(a, { ...settings, since: null }));
+
+// Those already there when the person asked for them to leave too (`all`: when; an older app does not write it).
+export const leavingWithTheRest = (audios, settings, now = Date.now()) => (settings.since ? []
+  : audios.filter((a) => deletedOn(a, settings, now) && a.transcribed < Math.max(Date.parse(settings.all) || 0, now - TICK_MS)));
+
+// The choices, each applied to what the PC has at that moment: another phone may have changed it.
+export const NO_CHOICE = { audio: 'keep', since: null, keep: [] };
+// "From now on" is after every audio already there, even if the clock of the phone is late.
+export const nextAudios = (audios, now = Date.now()) => {
+  const since = new Date(Math.max(now, ...audios.map((a) => (a.transcribed ?? 0) + 1))).toISOString();
+  return (s) => ({ ...s, audio: 'delete', since, all: null });
+};
+export const allAudios = (now = Date.now()) => (s) => ({ ...s, audio: 'delete', since: null, all: new Date(now).toISOString() });
+export const keepAll = (s) => ({ ...s, audio: 'keep' });
+export const keepAudio = (name, on) => (s) => ({ ...s, keep: [...s.keep.filter((n) => n !== name), ...(on ? [name] : [])] });
 
 export const ERASE_MS = 15 * 60 * 1000;
 // "Effacer les 15 dernières minutes": every part that holds some of them. Parts are erased whole, so it may
@@ -72,8 +109,9 @@ export const uploadUrl = (base, name) => base + encodeURIComponent(name);
 
 export const basicAuth = (user, password) => 'Basic ' + btoa(`${user}:${password}`);
 
-// What to do with a PUT answer. Apache mod_dav_fs answers 201 (created) or 204 (replaced) only
-// once the file is complete on disk (it writes to a temporary file and renames it at the end).
+// What to do with a PUT answer. Apache mod_dav_fs answers 201 (created) or 204 (replaced) only once it has
+// received the whole file (it writes to a temporary file and renames it at the end). It does not force it to the
+// disk: transcriber.py does, within seconds. A power cut in between can still lose the part.
 export function outcome(status) {
   if (status === 201 || status === 204) return { done: true };
   if (status === 401 || status === 403) return { done: false, stop: true, error: 'Identifiant refusé : rescanne le QR du PC.' };

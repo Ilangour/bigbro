@@ -201,20 +201,20 @@ with tempfile.TemporaryDirectory() as d:
     assert (d / "voices/ilan/ilan/1.m4a").exists() and not (d / "voices/ilan/ilan/ilan").exists()
 print("ok owners")
 
-# Choices made in the app: audio deleted 24 h after its transcript, unless ticked; erasing on request
+# Choices made in the app: audio deleted 24 h after it was first seen having to leave, unless ticked; erasing on request
 import json
 import transcriber as T
 with tempfile.TemporaryDirectory() as d:
     d = Path(d)
     T.DATA, T.INBOX, T.OUT, T.DONE, T.FAILED, T.DEFAULT_OWNER = d, d / "inbox", d / "transcripts", d / "done", d / "failed", "ilan"
     now = 1_800_000_000
-    def recording(owner, name, hours, text=True):
+    def recording(owner, name, hours, text=True, segments=[{"text": "x"}], **source):
         for top in (T.DONE, T.OUT, T.FAILED):
             (top / owner).mkdir(parents=True, exist_ok=True)
         (T.DONE / owner / name).write_bytes(b"x")
         j = T.OUT / owner / f"{Path(name).stem}.json"
         if text:
-            j.write_text(json.dumps({"segments": [], "started_at": "2026-12-25T10:00:00", "audio_seconds": 900}))
+            j.write_text(json.dumps({"segments": segments, **source, "started_at": "2026-12-25T10:00:00", "audio_seconds": 900}))
             j.with_suffix(".txt").write_text("x")
             os.utime(j, (now - hours * 3600,) * 2)
     name = "2026-12-25_10-00-00 {}.m4a".format
@@ -225,27 +225,96 @@ with tempfile.TemporaryDirectory() as d:
         recording(owner, name(5), 30, text=False)
     left = lambda owner: [int(p.stem[-1]) for p in sorted((T.DONE / owner).iterdir())]
     assert T.expire("ilan", now) == [] and left("ilan") == [1, 2, 3, 4, 5]  # no settings: nothing deleted
-    for bad in ("", "[]", '{"audio":"delete","since":"soon"}', '{"audio":"delete","keep":3}'):
+    for bad in ("", "[]", '{"audio":"delete","since":"soon"}', '{"audio":"delete","keep":3}',
+                '{"audio":"delete","keep":"abc"}', '{"audio":"delete","keep":[1]}', '{"audio":"delete","keep":null}'):
         (T.INBOX / "settings.json").write_text(bad)
         assert T.expire("ilan", now) == [] and left("ilan") == [1, 2, 3, 4, 5], bad
     since = datetime.fromtimestamp(now - 50 * 3600).astimezone().isoformat()
     (T.INBOX / "settings.json").write_text(json.dumps({"audio": "delete", "since": since, "keep": [name(3)]}))
-    assert sorted(T.expire("ilan", now)) == [name(2), name(4)]  # 2 deleted, 4 leaving: neither goes to the backup
-    assert left("ilan") == [1, 3, 4, 5]  # 1 older than the choice, 3 ticked, 4 too recent, 5 has no text
+    app = lambda owner="ilan": {a["name"]: a for a in json.loads((T.upload_folder(owner) / "audios.json").read_text())["audios"]}
+    H = 3600
+    # 2 only waits because the choice is recent: its copy stays in the backup. 4 was just transcribed: not in it.
+    assert T.expire("ilan", now) == [name(4)] and left("ilan") == [1, 2, 3, 4, 5]
+    assert {a["name"]: a["leaves"] and a["leaves"] / 1000 - now for a in app().values()} == {
+        name(1): None, name(2): 24 * H, name(3): None, name(4): 24 * H, name(5): None}
+    assert T.expire("ilan", now + 23 * H) == [] and left("ilan") == [1, 2, 3, 4, 5]
+    assert T.expire("ilan", now + 24 * H + 1) == [name(2), name(4)]  # deleted: out of the earlier backups too
+    assert left("ilan") == [1, 3, 5] and list(app()) == [name(1), name(3), name(5)]  # 1 older than the choice, 3 ticked, 5 has no text
     assert left("loic") == [1, 2, 3, 4, 5]  # someone else's choice
-    listed = [a["name"] for a in json.loads((T.INBOX / "audios.json").read_text())["audios"]]
-    assert listed == [name(1), name(3), name(4), name(5)]
+
+    # Whatever makes an audio due, 24 h to change one's mind, each time
+    def choose(keep=(), since=None, audio="delete", owner="mia"):
+        (T.INBOX / owner / "settings.json").write_text(json.dumps({"audio": audio, "since": since, "keep": list(keep)}))
+    (T.INBOX / "mia").mkdir()
+    recording("mia", name(1), 48)
+    at = lambda hours: (T.expire("mia", now + hours * H), left("mia"))[1]
+    choose([name(1)])
+    assert at(0) == [1] and at(30) == [1]
+    choose()  # a stray tap takes the tick away
+    assert at(31) == [1] and at(54) == [1]
+    choose([name(1)])  # ticked again after 23 h
+    assert at(54.1) == [1] and at(200) == [1]
+    choose()
+    assert at(201) == [1] and at(224) == [1]
+    choose(audio="keep")
+    assert at(224.1) == [1] and at(260) == [1]
+    choose()
+    assert at(261) == [1] and at(284) == [1]
+    choose(since=datetime.fromtimestamp(now + 284 * H).astimezone().isoformat())  # "keep those already here"
+    assert at(284.1) == [1] and at(400) == [1]
+    choose()
+    assert at(401) == [1]
+    kept = T.DATA / "leaving" / "mia.json"
+    for lost in ("", "[]", "{", json.dumps({name(1): "x"}), '{"%s": NaN}' % name(1), json.dumps({name(1): 9e12})):
+        kept.write_text(lost)
+        assert at(500) == [1] and at(500 + 23) == [1], lost
+    kept.unlink()
+    assert at(600) == [1] and at(623) == [1]
+    real, T.write = T.write, lambda path, text: (_ for _ in ()).throw(OSError(28, "No space left on device")) if "leaving" in path.parts else real(path, text)
+    assert at(625) == [1] and app("mia")[name(1)]["leaves"]  # not written, nothing deleted; the other files go on
+    T.write = real
+    assert at(626) == [] and T.names_in("deleted", "mia") == {name(1)}
+    recording("mia", name(1), 0)  # sent again under the same name, and ticked: back in the backup
+    choose([name(1)])
+    assert T.expire("mia", now + 700 * H) == []
+
+    # Only with its own text
+    (T.INBOX / "zoe").mkdir()
+    choose(owner="zoe")
+    recording("zoe", "empty.m4a", 48, segments=[])
+    recording("zoe", "other.wav", 48, source="other.m4a")
+    recording("zoe", "old.m4a", 48)  # without "source"
+    recording("zoe", "twin.wav", 48)
+    recording("zoe", "twin.m4a", 48)
+    recording("zoe", "own.m4a", 48, source="own.m4a")
+    T.expire("zoe", now), T.expire("zoe", now + 25 * H)
+    assert sorted(p.name for p in (T.DONE / "zoe").iterdir()) == ["empty.m4a", "other.wav", "twin.m4a", "twin.wav"]
+    assert {n: (a["transcribed"], a["leaves"], a["empty"]) for n, a in app("zoe").items()} == {
+        "empty.m4a": (None, None, True), **dict.fromkeys(("other.wav", "twin.m4a", "twin.wav"), (None, None, False))}
 
     (T.INBOX / "loic" / "erase-1.json").write_text(json.dumps({"names": [name(2), "../ilan/" + name(3), "x", 4]}))
     (T.INBOX / "erase-2.json").write_text("not json")
     T.time.time = lambda: now
     T.tidy()
-    assert left("loic") == [1, 3, 4, 5] and left("ilan") == [1, 3, 4, 5]  # only theirs
+    assert left("loic") == [1, 3, 4, 5] and left("ilan") == [1, 3, 5]  # only theirs
     assert not (T.OUT / "loic" / "2026-12-25_10-00-00 2.txt").exists() and T.names_in("erased", "loic") == {name(2)}
     assert not list(T.INBOX.rglob("erase-*"))
     lines = (d / "backup-exclude.txt").read_text().splitlines()
     assert f"transcripts/loic/{name(2)[:-4]}.json" in lines and f"done/ilan/{name(4)}" in lines and f"inbox/{name(2)}" in lines
     assert not any(name(3) in x or name(1) in x for x in lines)
+    # A phone paired before add-user.sh made inbox/ilan/ still asks at the top: for ilan, never for loic
+    (T.INBOX / "ilan").mkdir()
+    (T.INBOX / "erase-3.json").write_text(json.dumps({"names": [name(1)]}))
+    cut, recent, hidden = (T.INBOX / n for n in (".davfs.tmp00a1b2", "loic/.davfs.tmp00a1b3", ".other"))
+    for f, days in ((cut, 2), (recent, .5), (hidden, 2)):
+        f.write_text("x")
+        os.utime(f, (now - days * 86400,) * 2)
+    T.tidy()
+    assert left("ilan") == [3, 5] and left("loic") == [1, 3, 4, 5] and not list(T.INBOX.rglob("erase-*"))
+    assert not cut.exists() and recent.exists() and hidden.exists()
+    (T.DATA / "erased/loic.txt").write_text(name(1) + "\n\n" + name(2)[:12])  # cut by the end of the power
+    T.remember("erased", "loic", [name(2), name(3)])
+    assert (T.DATA / "erased/loic.txt").read_text().splitlines() == [name(1), name(2), name(3)]
     assert next(T.backup_patterns("a", ["b[1]*$.m4a"], [])) == "done/a/b\\[1\\]\\*$$.m4a"
 print("ok keep, delete, erase")
 
@@ -322,6 +391,37 @@ for name, reason, tries in (("r\udce93", "UnicodeEncodeError", 0),  # not UTF-8 
 started, *files, why, left = queue("stop", starts=5)  # stopping the service is not a failed attempt
 assert files == [["mia/1", "mia/2", "zoe/1"], [], []] and not any(left.values()), (started, files, left)
 print("ok queue")
+
+# While a part is being transcribed for minutes, what arrives is forced to the disk, once, and stays where it is
+LONG = """
+import os, sys, threading, time, types
+from pathlib import Path
+fw = types.ModuleType("faster_whisper"); fw.WhisperModel = lambda *a, **k: None; sys.modules["faster_whisper"] = fw
+import transcriber as t
+t.load_diarizer, t.POLL_S, t.FSYNC_S, real, synced = lambda: None, 0.1, 0.05, os.fsync, []
+def fsync(fd):
+    synced.append(os.readlink(f"/proc/self/fd/{fd}")); real(fd)
+os.fsync = fsync
+def process(path, *_):
+    new = path.with_name("2026-12-20_10-00-00 1.m4a")
+    new.write_bytes(b"x")
+    (new.parent / "gone.m4a").symlink_to("nowhere")
+    time.sleep(1)
+    print(synced.count(str(new)), synced.count(str(path)), new.exists(), flush=True)
+    os._exit(0)
+t.process = process
+t.main()
+"""
+if sys.platform == "linux":
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d).resolve() / "inbox/mia/2026-12-20_09-00-00 1.m4a"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x")
+        os.utime(path, (datetime.now().timestamp() - 99,) * 2)
+        r = subprocess.run([sys.executable, "-c", LONG], capture_output=True, text=True,
+                           timeout=60, env={**os.environ, "DATA_DIR": str(path.parents[2]), "PYTHONPATH": str(Path(__file__).parent)})
+        assert r.stdout == "1 1 True\n", (r.stdout, r.stderr)
+print("ok on the disk")
 
 # A transcript is complete or absent under its name, even if the power goes while it is written
 KILLED = """

@@ -25,6 +25,10 @@ jobs:
         run: |
           python test_dashboard.py
           python test_answer.py
+      - name: Accounts (no login in the folder of another)
+        run: webdav/test_accounts.sh
+      - name: Backup (what was erased, restore test)
+        run: infra/compose/test_backup.sh
       - name: Health check (alerts)
         run: infra/compose/test_check.sh
       - name: Install (messages, waits, QR code)
