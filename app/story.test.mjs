@@ -74,6 +74,14 @@ test('contents, in the order of the day, past midnight too', () => {
   assert.deepEqual(bornOn(board, DAY).todo.map((x) => x.text), ['Appeler', 'Ranger']);
 });
 
+test('a decision replaced since stays on the day it was taken; a day only shows its last word', () => {
+  const said = (day, text, more) => ({ date: `2026-12-${day}`, text, source: { date: `2026-12-${day}`, time: '09:00:00', text }, ...more });
+  const on = (day, ...decisions) => bornOn({ projects: [{ id: 'p', decisions }] }, `2026-12-${day}`).decided.map((x) => [x.text, x.source.text]);
+  const now = said(14, 'Acheter', { before: [said(11, 'Ne pas louer'), said(11, 'Louer'), said(10, 'Emprunter', { lean: true })] });
+  assert.deepEqual([10, 11, 14].map((d) => on(d, now)), [[], [['Ne pas louer', 'Ne pas louer']], [['Acheter', 'Acheter']]]);
+  assert.deepEqual(on(14, said(14, 'B', { before: [said(14, 'A')] })), [['B', 'B']]);
+});
+
 test('titles and gaps at their place in the text', () => {
   const rows = rowsOf(turns, { talks: talksOf(board, DAY), cover, unheard: [['10:44:12', 29], ['10:50:00', 4]] });
   assert.deepEqual(rows.map((r) => r.talk?.e.title ?? r.turn?.[2] ?? r.text), [
