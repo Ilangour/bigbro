@@ -94,11 +94,14 @@ PERIOD = re.compile(rf"""
           | \b(?:en[ ]|au[ ]|a[ ]la[ ])?(?P<third>debut|mi|fin)[- ]
           | \b(?:en[ ]|au[ ]mois[ ](?:de[ ]|d'))
           | (?<=depuis[ ]) )
-        (?P<month>{_M})\b (?:[ ](?P<year>20\d\d)\b|[ ](?:dernier|passe)\b)?
+        (?P<month>{_M})\b (?:[ ](?P<year>20\d\d)\b|[ ](?:dernier|passe)\b)? (?![ -]\d+\b(?![ ]?h))
     ) (?!-la\b)""", re.X)
 # Just before the expression: it is a deadline, a bound, a habit or a comparison, not when it was said.
 NOT_BEFORE = re.compile(r"(?:\b(?:jusqu'(?:a|au|en)|avant|apres|pour|d'ici|a|au|aux|a partir(?: d[eu])?|entre|sauf|des|vers|chaque)"
                         r"|\d[ ]?(?:-|,|et|ou))[ ](?:le[ ]|la[ ])?$")
+# "rue du 8 mai", "place du 11 novembre": an address, not a day.
+PLACE = re.compile(r"\b(?:rue|avenue|av\.?|boulevard|bd|bld|place|square|quai|allees?|impasse|chemin|route|pont|"
+                   r"esplanade|faubourg|rond[- ]point|cite|residence|station|metro|arret|ecole|college|lycee|stade|salle)[ ](?:du[ ])?$")
 HABIT = re.compile(r"\b(?:les?|du|un|ce|par|tous les)[ ]$")
 OTHER_TIME = re.compile(r"\bprochaine?s?\b|\bannees?\b|\ban (?:dernier|passe)\b|\"")
 # "qu'est-ce qu'on a dit hier ?": nothing is left to search for.
@@ -180,7 +183,7 @@ def find_period(q, today):
         return q, None
     m = found[0]
     before = text[:m.start()]
-    if NOT_BEFORE.search(before) or m["weekday"] and HABIT.search(before):
+    if NOT_BEFORE.search(before) or m["weekday"] and HABIT.search(before) or m["day"] and PLACE.search(text[:m.start("day")]):
         return q, None
     if (m["lastmonth"] or "").endswith("passe") and "é" not in q[m.start():m.end()].lower():  # "le mois passe vite"
         return q, None
@@ -226,15 +229,16 @@ def today():
 
 
 def search(request):
-    """me and passages: what the first versions of the app read. searched: the words really looked for,
-    empty when the question is only a period: no moments then, the app lists its days."""
+    """period=on: the period named in the question filters the answer. The app asks for it; its first
+    versions read only me and passages and could not remove the filter: without it, none. searched: the
+    words really looked for, empty when the question is only a period: the app then lists its days."""
     q = request.query_params.get("q", "").strip()
     if not 2 <= len(q) <= 200:
         return None
-    searched, period = (q, None) if request.query_params.get("period") == "off" else find_period(q, today())
+    searched, period = find_period(q, today()) if request.query_params.get("period") == "on" else (q, None)
     bounds = {"since": period["since"], "until": period["until"]} if period else {}
-    passages = rag.search(searched or q, limit=30, **bounds)["passages"]
-    return {"me": rag.owner.get(), "passages": passages, "moments": group_moments(passages)[:MOMENTS] if searched else [],
+    passages = rag.search(searched, limit=30, **bounds)["passages"] if searched else []
+    return {"me": rag.owner.get(), "passages": passages, "moments": group_moments(passages)[:MOMENTS],
             "period": period, "searched": searched}
 
 

@@ -6,7 +6,7 @@ import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-na
 import { File } from 'expo-file-system';
 import { cacheDir } from './account';
 import { basicAuth, dayLabel, speakerName, spoken } from './logic';
-import { bestLine, daysIn, momentsOf, peopleIn, pieces, wordsOf } from './search';
+import { bestLine, daysIn, momentsOf, peopleIn, pieces, showsWho, wordsOf } from './search';
 import { C } from './theme';
 
 const cached = (pairing, path) => new File(cacheDir(pairing), `api-${path.replace(/[^a-z0-9-]/g, '_')}.json`);
@@ -68,7 +68,7 @@ export function Results({ pairing, query, open }) {
     setState((x) => ({ ...x, loading: true }));
     const timer = setTimeout(async () => {
       try {
-        const data = await ask(pairing, `search?q=${encodeURIComponent(q.slice(0, 200))}${off ? '&period=off' : ''}`, { keep: false });
+        const data = await ask(pairing, `search?q=${encodeURIComponent(q.slice(0, 200))}${off ? '' : '&period=on'}`, { keep: false });
         if (current) setState({ data, q });
       } catch (e) {
         if (current) setState((x) => ({ ...x, error: e.message, loading: false }));
@@ -121,7 +121,7 @@ function Moment({ m, line, parts, me, open }) {
       <Text style={s.when}>{dayLabel(day)}, {line.start.slice(11, 16)}</Text>
       {!!people && <Text style={s.meta} numberOfLines={1}>{people}</Text>}
       <Text style={s.body} numberOfLines={3}>
-        {m.speakers.length > 1 && line.who && `${speakerName(line.who, me)} : `}
+        {showsWho(line.who, m.speakers) && `${speakerName(line.who, me)} : `}
         {parts.map((p, i) => (p.hit ? <Text key={i} style={s.hit}>{p.text}</Text> : p.text))}
       </Text>
     </Pressable>

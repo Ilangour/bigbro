@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bestLine, daysIn, momentsOf, peopleIn, pieces, wordsOf } from './search.js';
+import { bestLine, daysIn, momentsOf, peopleIn, pieces, showsWho, wordsOf } from './search.js';
 
 const passage = (start, score, ...lines) => ({ start, score, text: [start.slice(0, 16), ...lines].join('\n') });
 const hits = (text, query) => pieces(text, wordsOf(query)).filter((p) => p.hit).map((p) => p.text);
@@ -63,6 +63,16 @@ test('people of a moment', () => {
   assert.equal(peopleIn(['SPEAKER_00', 'marc', 'zoe'], 'zoe'), 'Toi, Marc, Voix 1');
   assert.equal(peopleIn(['SPEAKER_00', 'SPEAKER_01', 'alice', 'marc', 'zoe'], 'zoe'), 'Toi, Alice, Marc et 2 de plus');
   assert.equal(peopleIn([], 'zoe'), '');
+});
+
+test('a voice without a name is never taken for the only person named', () => {
+  const line = bestLine({ passages: [passage('2026-12-15 09:00:00', 1, 'alice : Bonjour.', 'unknown : On signe le devis demain.')] }, wordsOf('devis'));
+  assert.equal(line.who, 'unknown');
+  assert.equal(showsWho(line.who, ['alice']), true);
+  assert.equal(showsWho('unknown', []), true);
+  assert.equal(showsWho('alice', ['alice']), false);
+  assert.equal(showsWho('alice', ['alice', 'marc']), true);
+  assert.equal(showsWho(null, ['alice']), false);
 });
 
 test('days of a period', () => {

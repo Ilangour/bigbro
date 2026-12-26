@@ -135,17 +135,22 @@ if __name__ == "__main__":
     old = ask(q="chaudière technicien")
     assert set(old["passages"][0]) == {"start", "end", "speakers", "text", "file", "score"} and old["me"] == "me" and old["period"] is None
     assert old["moments"][0]["file"] == "me/t0" and len(old["moments"]) <= app_api.MOMENTS
-    week = ask(q="le projet Horizon la semaine dernière")
+    week = ask(q="le projet Horizon la semaine dernière", period="on")
     assert week["period"]["label"] == "Du 12 au 18 oct." and week["searched"] == "le projet Horizon"
     assert week["moments"][0]["file"] == "me/w1", week["moments"][0]
     assert all("2026-10-12" <= p["start"] < "2026-10-19" for p in week["passages"])
-    everywhere = ask(q="le projet Horizon la semaine dernière", period="off")
+    everywhere = ask(q="le projet Horizon la semaine dernière")
     assert everywhere["period"] is None and any(p["start"] > "2026-10-19" for p in everywhere["passages"])
-    only = ask(q="la semaine dernière")
+    only = ask(q="la semaine dernière", period="on")
     assert only["moments"] == [] and only["searched"] == "" and only["period"] == week["period"]
-    assert only["passages"] and all("2026-10-12" <= p["start"] < "2026-10-19" for p in only["passages"])  # first versions of the app
-    empty = ask(q="le projet Horizon en juillet")
+    empty = ask(q="le projet Horizon en juillet", period="on")
     assert empty["moments"] == [] and empty["searched"] and empty["period"]["since"] == "2026-07-01"
+    # First versions of the app: they cannot see nor remove a period, so nothing is filtered.
+    for q in ("la chaudière rue du 8 mai", "le projet Horizon du 11 novembre", "rendez-vous du 3 janvier",
+              "le technicien de la chaudière vient vendredi", "la semaine dernière"):
+        answer = ask(q=q)
+        assert answer["passages"] == rag.search(q, limit=30)["passages"] and len(answer["passages"]) == 30, q
+        assert answer["period"] is None
     assert ask(q="a") is None
     print("ok phone")
     keep()

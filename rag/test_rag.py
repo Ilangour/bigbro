@@ -103,6 +103,10 @@ for q, rest, since, until in [
     ("devis y a douze mois", "devis", "2025-12-01", "2025-12-31"),
     ("Horizon le 17 octobre", "Horizon", "2026-10-17", "2026-10-17"),
     ("réunion du samedi 17 octobre 2026", "réunion", "2026-10-17", "2026-10-17"),
+    ("réunion à l'école le 17 octobre", "réunion à l'école", "2026-10-17", "2026-10-17"),
+    ("travaux dans la rue le 8 mai", "travaux dans la rue", "2026-05-08", "2026-05-08"),
+    ("le cours du 17 octobre", "le cours", "2026-10-17", "2026-10-17"),
+    ("devis le 17 octobre 14h", "devis 14h", "2026-10-17", "2026-10-17"),
     ("devis le 1er décembre", "devis", "2026-12-01", "2026-12-01"),
     ("devis le 31 décembre", "devis", "2025-12-31", "2025-12-31"),  # the latest one not in the future
     ("devis en octobre", "devis", "2026-10-01", "2026-10-31"),
@@ -128,7 +132,10 @@ for q in ["la planète mars", "qui passe le mardi", "tous les mardis", "le ména
           "d'ici la fin octobre", "à partir de lundi", "du 10 au 17 octobre", "lundi prochain", "le 31 février",
           "hier ou lundi", "le mois passe vite", "lundi 14", "mardi gras", "en octobre de l'année dernière", "cette semaine-là", "avant la semaine dernière",
           "par rapport à la semaine dernière", "le budget pour octobre", 'le film "hier soir"', "les factures d'octobre",
-          "le soir après le travail", "un matin", "il y a 9999 mois", "il y a une semaine de congé"]:
+          "le soir après le travail", "un matin", "il y a 9999 mois", "il y a une semaine de congé",
+          "la chaudière rue du 8 mai", "place du 11 novembre", "station 4 septembre", "av. du 8 mai", "avenue du 8 mai 1945",
+          "rue du 8-mai-1945", "place du 1er mai",
+          "8 mai 1945", "mardi 8 mai 1945", "8 mai 45", "en octobre 1998", "fin mai 1945"]:
     assert find_period(q, FRIDAY) == (q, None), (q, find_period(q, FRIDAY))
 
 for q, today, since, until, label in [

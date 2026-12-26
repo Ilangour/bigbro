@@ -85,3 +85,7 @@ export const daysIn = (days, { since, until }) => {
   const first = since.slice(0, 10), last = since.length > 10 ? first : until;
   return days.filter((d) => d.day >= first && d.day <= last);
 };
+
+// "Toi : …" before the sentence, unless the line above already names that person and nobody else. The PC
+// leaves the voices without a name ('unknown') out of `speakers`: they must be shown.
+export const showsWho = (who, speakers) => !!who && (speakers.length !== 1 || who !== speakers[0]);
