@@ -2,12 +2,13 @@
 // to the inbox; the last copy received stays on the phone, so it also opens without the network.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AccessibilityInfo, Animated, AppState, BackHandler, Keyboard, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
+  AccessibilityInfo, Animated, AppState, BackHandler, Image, Keyboard, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
 } from 'react-native';
-import { File } from 'expo-file-system';
+import { Directory, File } from 'expo-file-system';
 import { accountDir } from './account';
+import { applyActs, fromTicks, nameAct, newActs, stateAct, toSend, unheard } from './actions';
 import {
-  accountId, agenda, basicAuth, dayLabel, daysTo, dueLabel, matches, news, peopleOf, shortDate, snapshot, speakerName, taskKey, timeline,
+  accountId, agenda, basicAuth, dayLabel, dueShort, matches, news, openMark, outcome, peopleOf, saidLabel, shortDate, snapshot, speakerName, timeline, uploadUrl,
 } from './logic';
 import { Day, DayHead, Results, SearchBox, useApi } from './Days';
 import { C, HEALTH, T } from './theme';
@@ -15,22 +16,60 @@ import { C, HEALTH, T } from './theme';
 const LIVE_MS = 60 * 1000; // the PC updates the dashboard as the day goes
 const UNDO_MS = 6000, UNDO_READER_MS = 20000; // time to undo a tick; longer with a screen reader
 const boardFile = (p) => new File(accountDir(p), 'dashboard.json');
-const doneFile = (p) => new File(accountDir(p), 'done.json');
+const ticksFile = (p) => new File(accountDir(p), 'done.json'); // of the versions that kept the ticks here only
+const lastFile = (p) => new File(accountDir(p), 'last-act.json'); // the hour of the last decision; there once those ticks are taken
 const seenFile = (p) => new File(accountDir(p), 'seen.json');
 const readJson = (f, fallback) => { try { return f.exists ? JSON.parse(f.textSync()) : fallback; } catch { return fallback; } };
+
+// The decisions of the person, one file each, kept until the board of the PC has heard them (see actions.js).
+const actsDir = (p) => { const dir = new Directory(accountDir(p), 'acts'); dir.create({ intermediates: true, idempotent: true }); return dir; };
+const actFile = (p, a) => new File(actsDir(p), `act-${a.id}.json`);
+const readActs = (p) => actsDir(p).list().filter((f) => f instanceof File).map((f) => readJson(f, null)).filter((a) => a?.id && a.at);
+function writeActs(p, list) {
+  const acts = newActs(list, readJson(lastFile(p), null));
+  for (const a of acts) actFile(p, a).writeSync(JSON.stringify(a));
+  if (acts.length) lastFile(p).writeSync(JSON.stringify(acts.at(-1).at));
+  return acts;
+}
+
+// Sent once per launch: the PC may have it and not have read it yet.
+const accepted = new Set(), sending = new Set();
+async function sendActs(p) {
+  const id = accountId(p);
+  if (sending.has(id)) return; // it reads the folder again before it ends
+  sending.add(id);
+  try {
+    for (let acts; (acts = toSend(readActs(p), accepted)).length;) {
+      for (const a of acts) {
+        const abort = new AbortController();
+        const timer = setTimeout(() => abort.abort(), 15000);
+        try {
+          const r = await fetch(uploadUrl(p.url, `act-${a.id}.json`), {
+            method: 'PUT', body: JSON.stringify(a), signal: abort.signal,
+            headers: { Authorization: basicAuth(p.user, p.password), 'Content-Type': 'application/json' },
+          });
+          if (!outcome(r.status).done) return; // in order, or not at all: at the next load
+          accepted.add(a.id);
+        } finally { clearTimeout(timer); }
+      }
+    }
+  } catch { // PC unreachable: at the next load
+  } finally { sending.delete(id); }
+}
 
 export function useDashboard(pairing) {
   // What is shown carries the account it belongs to: after a change of account, nothing of the previous one
   // is shown, not even an answer that arrives late.
   const id = pairing && accountId(pairing);
-  const [state, setState] = useState({ id: null, data: null, done: {}, seen: null, error: null });
-  const { data, done, seen, error } = state.id === id ? state : { data: null, done: {}, seen: null, error: null };
+  const [state, setState] = useState({ id: null, data: null, acts: [], seen: null, error: null });
+  const { data, acts, seen, error } = state.id === id ? state : { data: null, acts: [], seen: null, error: null };
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async (quiet) => {
     if (!pairing) return;
     const set = (x) => setState((s) => (s.id === id ? { ...s, ...x } : s));
     if (quiet !== true) setLoading(true); // no spinner when it refreshes by itself
+    sendActs(pairing);
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 15000);
     try {
@@ -43,7 +82,9 @@ export function useDashboard(pairing) {
       const text = r.ok ? await r.text() : '{"updated":"","projects":[]}'; // 404: nothing recorded yet
       const d = JSON.parse(text);
       boardFile(pairing).writeSync(text);
-      set({ data: d, error: null });
+      setState((s) => (s.id === id ? { ...s, data: d, acts: unheard(d, s.acts), error: null } : s));
+      const waiting = new Set(unheard(d, readActs(pairing)).map((a) => a.id)); // after the board: a cut in between loses nothing
+      for (const f of actsDir(pairing).list()) if (d.heard?.length && !waiting.has(f.name.slice(4, -5))) f.delete();
     } catch (e) {
       set({ error: /^(Le PC|Identifiant)/.test(e.message) ? e.message : 'PC injoignable. Vérifie que Tailscale est actif.' });
     } finally {
@@ -53,43 +94,51 @@ export function useDashboard(pairing) {
   }, [pairing]);
 
   useEffect(() => {
-    if (pairing) setState((s) => (s.id === id ? s : { id, data: readJson(boardFile(pairing), null), done: readJson(doneFile(pairing), {}), seen: readJson(seenFile(pairing), null), error: null }));
+    if (pairing) setState((s) => (s.id === id ? s : { id, data: readJson(boardFile(pairing), null), acts: readActs(pairing), seen: readJson(seenFile(pairing), null), error: null }));
     load();
     const sub = AppState.addEventListener('change', (st) => { if (st === 'active') load(); });
     const live = setInterval(() => { if (AppState.currentState === 'active') load(true); }, LIVE_MS);
     return () => { sub.remove(); clearInterval(live); };
   }, [load]);
 
-  const latest = useRef(done); // two ticks can come before the next render
-  latest.current = done;
-  const toggle = (key) => {
-    if (!pairing || state.id !== id) return;
-    const next = { ...latest.current };
-    if (next[key]) delete next[key]; else next[key] = true;
-    latest.current = next;
-    setState((s) => ({ ...s, done: next }));
-    doneFile(pairing).writeSync(JSON.stringify(next));
-    return !!next[key];
+  // Writes what the person decides, shows it, sends it. Returns the decisions, or null if they could not be kept.
+  const act = (list) => {
+    if (!pairing || state.id !== id) return null;
+    try {
+      const acts = writeActs(pairing, list);
+      setState((s) => (s.id === id ? { ...s, acts: [...s.acts, ...acts] } : s));
+      sendActs(pairing);
+      return acts;
+    } catch {
+      setState((s) => (s.id === id ? { ...s, error: 'Ton choix n’a pas pu être gardé. Vérifie la place libre sur ce téléphone.' } : s));
+      return null;
+    }
   };
+  // The ticks kept on the phone only, sent once.
+  useEffect(() => { if (data?.projects.length && !lastFile(pairing).exists && act(fromTicks(readJson(ticksFile(pairing), {}), data))?.length === 0) lastFile(pairing).writeSync('null'); }, [data]);
 
   // "Tout est vu". The first board ever received counts as seen: otherwise all of it would be new.
-  const markSeen = () => {
-    const now = snapshot(data);
+  const setSeen = (now) => {
     setState((s) => (s.id === id ? { ...s, seen: now } : s));
     seenFile(pairing).writeSync(JSON.stringify(now));
   };
+  const markSeen = () => setSeen(snapshot(applyActs(data, acts)));
+  // "Remettre": back among the open tasks, where it is not news.
+  const putBack = (p, t) => { if (act([stateAct(p, t, 'open')]) && seen) setSeen({ ...seen, entries: [...seen.entries, openMark(p, t)] }); };
   useEffect(() => { if (data && !seen) markSeen(); }, [data, seen]);
-  return { data, done, toggle, seen, markSeen, error, loading, load };
+  return { data, acts, act, putBack, seen, markSeen, error, loading, load };
 }
 
-// Ticks are saved at once, but the row stays, struck through, as long as it can be undone from the bar.
-// `fresh`: the tasks ticked since the bar is up; they leave together.
-function useTicks(done, toggle) {
+const rowKey = (p, t) => `${p.id}|${t.id ?? ''}|${t.what}`;
+const phone = { still: false, reader: false }; // reduced motion, screen reader
+
+// A decision is saved at once, but its row stays, struck through, as long as it can be undone from the bar.
+// `fresh`: what was decided since the bar is up; those rows leave together.
+function useTicks({ act, putBack }) {
   const [fresh, setFresh] = useState([]);
-  const now = useRef([]);
+  const now = useRef([]); // two ticks can come before the next render
   const timer = useRef(null);
   const fade = useRef(new Animated.Value(1)).current;
-  const phone = useRef({ still: false, reader: false }).current;
 
   useEffect(() => {
     const still = (on) => { phone.still = on; }, reader = (on) => { phone.reader = on; };
@@ -99,33 +148,43 @@ function useTicks(done, toggle) {
     return () => { clearTimeout(timer.current); subs.forEach((x) => x.remove()); };
   }, []);
 
-  const show = (keys) => {
-    now.current = keys;
-    setFresh(keys);
+  const show = (list) => {
+    now.current = list;
+    setFresh(list);
   };
-  const keep = (keys) => {
+  const keep = (list) => {
     clearTimeout(timer.current);
     fade.stopAnimation();
     fade.setValue(1);
-    show(keys);
-    if (!keys.length) return;
+    show(list);
+    if (!list.length) return;
     timer.current = setTimeout(() => {
       if (phone.still) show([]);
       else Animated.timing(fade, { toValue: 0, duration: 200, useNativeDriver: true }).start(({ finished }) => finished && show([]));
     }, phone.reader ? UNDO_READER_MS : UNDO_MS);
   };
-  const tick = (key) => {
-    if (!toggle(key)) { keep(now.current.filter((k) => k !== key)); return; }
-    keep([...now.current, key]);
-    AccessibilityInfo.announceForAccessibility('C’est fait. Le bouton Annuler est en bas de l’écran.');
+  const decide = (p, t, to) => {
+    const key = rowKey(p, t);
+    const again = now.current.some((x) => x.key === key);
+    const made = act([stateAct(p, t, again ? 'open' : to)]);
+    if (!made) return;
+    if (again) { keep(now.current.filter((x) => x.key !== key)); return; }
+    keep([...now.current, { key, p, t, to, id: made[0].id }]);
+    AccessibilityInfo.announceForAccessibility(`${to === 'done' ? 'C’est fait' : 'Écarté'}. Le bouton Annuler est en bas de l’écran.`);
   };
   const undo = () => {
-    now.current.forEach(toggle);
+    if (!act(now.current.map(({ p, t }) => stateAct(p, t, 'open')))) return;
     keep([]);
     AccessibilityInfo.announceForAccessibility('Annulé.');
   };
-  return { done, fresh, fade, tick, undo, open: (key) => !done[key] || fresh.includes(key) };
+  return { fresh, fade, decide, undo, putBack, of: (p, t) => fresh.find((x) => x.key === rowKey(p, t))?.to };
 }
+
+const undoLabel = (fresh) => {
+  const n = fresh.length, done = fresh.filter((x) => x.to === 'done').length;
+  if (done === n) return n > 1 ? `${n} tâches faites` : 'C’est fait';
+  return done ? `${n} changements` : n > 1 ? `${n} tâches écartées` : 'Écarté';
+};
 
 const hue = (name) => [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
 
@@ -144,80 +203,127 @@ const Health = ({ value }) => (
   </View>
 );
 
+// The same answer to a finger everywhere: a lighter ground, at once. `on`: for what already has a ground.
+const Tap = ({ style, on, children, ...rest }) => (
+  <Pressable accessibilityRole="button" style={({ pressed }) => [style, on && pressed && s.touchedOn]} {...rest}>
+    {({ pressed }) => <>{pressed && !on && <View style={s.touched} />}{children}</>}
+  </Pressable>
+);
+const TextButton = ({ label, style, ...rest }) => <Tap style={[s.textButton, style]} {...rest}><Text style={s.link}>{label}</Text></Tap>;
+
 const Dot = ({ color, size = 8 }) => <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color }} />;
 
 // Seen, but left to the element that covers them: a screen reader reads one element, not each text.
 const SILENT = { pointerEvents: 'none', accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' };
 
-const spokenAt = ({ date, time }) => `${daysTo(date) > -2 ? dayLabel(date) : shortDate(date)}, ${time.slice(0, 5)}`;
+function Box({ checked }) {
+  const grow = useRef(new Animated.Value(1)).current;
+  useLayoutEffect(() => {
+    if (!checked || phone.still) return;
+    grow.setValue(0.8);
+    Animated.timing(grow, { toValue: 1, duration: 120, useNativeDriver: true }).start();
+  }, [checked]);
+  return <View {...SILENT} style={[s.box, checked && s.boxOn]}>{checked && <Animated.Text style={[s.tick, { transform: [{ scale: grow }] }]}>✓</Animated.Text>}</View>;
+}
 
-// A task, an awaited item, a decision: its text, then a line with its project, `when`, and the link to what
-// was said. The row and the link are two separate targets, side by side for a screen reader.
-function Item({ text, p, when, late, source, open, onPress, role = 'button', checked, box, lines, style }) {
-  const quiet = onPress || box ? SILENT : {};
+// A task, an awaited item, a decision. First line: its text, and alone at the right when it is due. Second line: where
+// it comes from (project, `kind`), and at the right when it was said, a link to these words: two dates that never look alike.
+// The row and the link are two separate targets, side by side for a screen reader. `more`: opens the other choices.
+function Item({ text, p, kind, due, said, source, open, onPress, role = 'button', lead, checked, struck, lines, wrap, more, right, spoken, style }) {
+  const [choosing, setChoosing] = useState(false);
+  const { fontScale } = useWindowDimensions();
+  const large = fontScale > 1.15; // then everything is stacked
+  const middle = (size) => ({ marginTop: Math.max(0, (T.small.lineHeight * fontScale - size) / 2) }); // of the first line
+  const icon = 12 * Math.min(fontScale, 1.6);
+  const quiet = onPress ? SILENT : {};
+  const when = due && <View {...quiet} style={!large && s.due}><Text style={[s.dueText, due.late && s.late, large && s.stacked]} accessibilityLabel={due.spoken}>{due.text}</Text></View>;
+  const facts = (p || kind) && (
+    <View {...quiet} style={[s.facts, !large && s.flex]}>
+      {p && <View style={[s.dot, middle(8)]}><Dot color={p.color} /></View>}
+      <Text style={[s.meta, s.shrink]} numberOfLines={wrap || large ? undefined : 1}>{(large ? [p?.name, kind] : [p?.name ?? kind]).filter(Boolean).join(', ')}</Text>
+      {p && kind && !large && <Text style={s.meta}>, {kind}</Text>}
+    </View>
+  );
   const linked = source?.date && source?.time;
-  const large = useWindowDimensions().fontScale > 1.15; // then the link goes under the rest
+  const words = <><Image source={require('./assets/icons/quote-on.png')} style={[{ width: icon, height: icon }, middle(icon)]} tintColor={C.dim} fadeDuration={0} {...SILENT} /><Text style={s.meta}>{said}</Text></>;
   return (
-    <Animated.View style={[s.item, style]}>
-      {(onPress || box) && (
-        <Pressable onPress={onPress} disabled={!onPress} style={({ pressed }) => [StyleSheet.absoluteFill, pressed && s.touched]} accessibilityRole={role}
-          accessibilityState={box ? { checked: !!checked, disabled: !onPress } : undefined} accessibilityLabel={[text, p?.name, when].filter(Boolean).join(', ')} />
-      )}
-      {box && <View {...SILENT} style={[s.box, checked && s.boxOn]}>{checked && <Text style={s.tick}>✓</Text>}</View>}
-      <View style={s.flex} pointerEvents="box-none">
-        <View {...quiet}><Text style={[s.body, checked && s.struck]} numberOfLines={lines}>{text}</Text></View>
-        <View style={[s.under, large && s.wrap]} pointerEvents="box-none">
-          {(p || when) && (
-            <View {...quiet} style={s.facts}>
-              {p && <Dot color={p.color} />}
-              {p && <Text style={[s.meta, s.from]} numberOfLines={1}>{p.name}</Text>}
-              {when && <Text style={[s.meta, late && s.late]}>{when}</Text>}
-            </View>
-          )}
-          {linked && (
-            <Pressable onPress={() => open({ day: source.date, from: source.time })} style={({ pressed }) => [s.source, pressed && s.pressed]}
-              accessibilityRole="link" accessibilityLabel={`${spokenAt(source)}, lire ce qui a été dit`}>
-              <Text style={s.sourceText}>{spokenAt(source)}</Text>
-            </Pressable>
-          )}
+    <Animated.View style={style}>
+      <View style={s.item}>
+        {onPress && (
+          <Pressable onPress={onPress} style={({ pressed }) => pressed ? s.touched : s.target} accessibilityRole={role}
+            accessibilityState={role === 'checkbox' ? { checked: !!checked } : undefined} accessibilityLabel={[text, p?.name, kind, due?.spoken, spoken].filter(Boolean).join(', ')} />
+        )}
+        {lead}
+        <View style={s.flex} pointerEvents="box-none">
+          <View style={s.top} pointerEvents="box-none">
+            <View {...quiet} style={s.flex}><Text style={[s.itemText, struck && s.struck]} numberOfLines={lines}>{text}</Text></View>
+            {!large && when}
+          </View>
+          {large && when}
+          <View style={large ? s.stack : s.under} pointerEvents="box-none">
+            {facts}
+            {right ?? (linked ? (
+              <Tap onPress={() => open({ day: source.date, from: source.time, find: source.text })} style={s.source} accessibilityRole="link" accessibilityLabel={`${said}, lire ce qui a été dit`}>{words}</Tap>
+            ) : !!said && <View {...quiet} style={s.unlinked}><Text style={s.meta}>{said}</Text></View>)}
+          </View>
         </View>
+        {more && struck && <View style={s.more} />}
+        {more && !struck && (
+          <Pressable onPress={() => setChoosing(!choosing)} style={({ pressed }) => [s.more, pressed && s.moreOn]} accessibilityRole="button"
+            accessibilityLabel={`Autres choix pour ${text}`} accessibilityState={{ expanded: choosing }}>
+            {[0, 1, 2].map((i) => <View key={i} style={s.moreDot} />)}
+          </Pressable>
+        )}
       </View>
+      {choosing && more && !struck && (
+        <View style={s.choices}>
+          {[['done', 'C’est fait'], ['refused', 'Pas pour moi']].map(([to, label]) => (
+            <Tap key={to} on onPress={() => { setChoosing(false); more(to); }} style={s.chip}><Text style={s.chipText}>{label}</Text></Tap>
+          ))}
+        </View>
+      )}
     </Animated.View>
   );
 }
 
-// { when, late } of a task or an awaited item. Without a real date, the words of the PC.
-const dates = (t) => {
-  const days = daysTo(t.due_on);
-  return days === null ? { when: t.due ? `Pour ${t.due}` : `Depuis le ${shortDate(t.since)}` } : { when: dueLabel(t.due_on), late: days < 0 };
-};
-
-// `within`: on the page of its project, which is not named again.
-function Task({ t, p, ticks, open, within }) {
-  const key = taskKey(p, t);
+// A task to do, or awaited from someone (`face`: shown in place of the box). `within`: on the page of its project,
+// which is not named again. `today`: the section already says it is due today.
+function Task({ t, p, ticks, open, within, today, face }) {
+  const to = ticks.of(p, t), due = dueShort(t), awaited = !!t.from;
   return (
-    <Item text={t.what} p={within ? undefined : p} {...dates(t)} source={t.source} open={open} box role="checkbox" checked={ticks.done[key]}
-      onPress={() => ticks.tick(key)} style={ticks.fresh.includes(key) && { opacity: ticks.fade }} />
+    <Item text={t.what} p={within ? undefined : p} due={today && !due?.late ? null : due} said={saidLabel(t)} source={t.source} open={open}
+      lead={awaited ? face && <View style={s.face}><Avatar name={t.from} size={24} /></View> : <Box checked={to === 'done'} />}
+      kind={awaited && face ? t.from : undefined} spoken={today && !due?.late ? 'aujourd’hui' : undefined}
+      role={awaited ? undefined : 'checkbox'} checked={to === 'done'} struck={!!to} onPress={awaited ? undefined : () => ticks.decide(p, t, 'done')}
+      more={(choice) => ticks.decide(p, t, choice)} style={to && { opacity: ticks.fade }} />
   );
 }
 
-// What is finished: ticked here (can be unticked), or closed by the PC. items: [{ t, p }]
-function Finished({ items, ticks, within }) {
+const PutBack = ({ p, t, ticks }) => (
+  <TextButton label="Remettre" onPress={() => ticks.putBack(p, t)} style={s.putBack} accessibilityLabel={`Remettre ${t.what}`} />
+);
+
+// What left the lists, done or refused. items: [{ t, p }], the latest first
+function Gone({ items, label, verb, ticks, within }) {
   const [shown, setShown] = useState(false);
   if (!items.length) return null;
   return (
     <>
-      <Pressable onPress={() => setShown(!shown)} style={s.textButton} accessibilityRole="button" accessibilityState={{ expanded: shown }}>
-        <Text style={s.link}>{shown ? 'Masquer' : 'Voir'} ce qui est fini ({items.length})</Text>
-      </Pressable>
-      {shown && items.map(({ t, p }, i) => (
-        <Item key={`${p.id}${t.what}${i}`} text={t.what} p={within ? undefined : p} when={t.date && `Fini le ${shortDate(t.date)}`} box role="checkbox" checked
-          onPress={t.date ? undefined : () => ticks.tick(taskKey(p, t))} />
+      <TextButton label={`${shown ? 'Masquer' : 'Voir'} ${label} (${items.length})`} onPress={() => setShown(!shown)} accessibilityState={{ expanded: shown }} />
+      {shown && items.map(({ t, p }, i) => ( // the finished tasks of older PCs have only a text and a date: they stay
+        <Item key={rowKey(p, t) + i} text={t.what} struck p={within ? undefined : p} kind={within ? saidLabel({ date: t.date }, verb) : undefined}
+          said={within ? undefined : saidLabel({ date: t.date }, verb)} right={t.since && <PutBack p={p} t={t} ticks={ticks} />} />
       ))}
     </>
   );
 }
-const finishedOf = (p, ticks) => [...p.mine.filter((t) => !ticks.open(taskKey(p, t))), ...(p.done ?? [])].map((t) => ({ t, p }));
+const goneOf = (projects, list) => projects.flatMap((p) => p[list].map((t) => ({ t, p }))).sort((a, b) => (b.t.at ?? b.t.date).localeCompare(a.t.at ?? a.t.date));
+const GoneLists = ({ projects, ticks, within }) => (
+  <>
+    <Gone items={goneOf(projects, 'done')} label="ce qui est fini" verb="fini" ticks={ticks} within={within} />
+    <Gone items={goneOf(projects, 'refused')} label="ce qui est écarté" verb="écarté" ticks={ticks} within={within} />
+  </>
+);
 
 // `reading`: { me, known (days with a text), open }
 function Episode({ e, color, projectName, reading }) {
@@ -225,15 +331,14 @@ function Episode({ e, color, projectName, reading }) {
   const { me, known, open } = reading;
   return (
     <View style={s.episode}>
-      <Text style={s.time}>{e.start}</Text>
       <View style={[s.rail, { backgroundColor: color }]} />
       <View style={s.flex}>
-        <Pressable onPress={() => setShown(!shown)} style={s.talk} accessibilityRole="button" accessibilityState={{ expanded: shown }}>
-          {projectName && <Text style={s.meta}>{projectName}</Text>}
+        <Tap onPress={() => setShown(!shown)} style={s.talk} accessibilityState={{ expanded: shown }}>
+          <Text style={[s.meta, s.time]}>{e.start} à {e.end}{projectName ? `, ${projectName}` : ''}</Text>
           <Text style={s.strong}>{e.title}</Text>
           <Text style={s.meta}>{e.kind}{e.people.length ? ` avec ${e.people.join(', ')}` : ''}</Text>
           {e.block && <Text style={s.blocking}>Point bloquant</Text>}
-        </Pressable>
+        </Tap>
         {shown && (
           <View style={s.opened}>
             <Text style={s.body}>{e.summary}</Text>
@@ -244,7 +349,7 @@ function Episode({ e, color, projectName, reading }) {
               </View>
             ))}
             {known.has(e.date) && (
-              <Pressable onPress={() => open({ day: e.date, from: `${e.start}:00` })} style={s.textButton} accessibilityRole="button"><Text style={s.link}>Lire le texte complet</Text></Pressable>
+              <TextButton label="Lire le texte complet ›" onPress={() => open({ day: e.date, from: `${e.start}:00` })} />
             )}
           </View>
         )}
@@ -262,45 +367,49 @@ const NOTHING = 'Rien encore. Enregistre ta journée : cette page se remplit tou
 // What matters in the morning, above the projects: what is due, and what is new since "Tout est vu".
 function Morning({ data, seen, markSeen, ticks, open }) {
   const [all, setAll] = useState(false);
-  const due = agenda(data.projects, (p, t) => ticks.open(taskKey(p, t))).filter((x) => x.items[0].days <= 0 && x.items[0].days !== null).flatMap((x) => x.items);
+  const due = agenda(data.projects, () => true).filter((x) => x.items[0].days <= 0 && x.items[0].days !== null).flatMap((x) => x.items);
   const today = due.slice(0, 3), others = due.length - today.length;
   const above = new Set(today.map(({ t }) => t));
-  const fresh = news(data, seen).filter(({ p, x }) => !above.has(x) && !(p.mine.includes(x) && ticks.done[taskKey(p, x)]));
+  const fresh = news(data, seen).filter(({ p, x }) => !above.has(x) && !ticks.of(p, x));
   const few = Math.min(5, 6 - today.length); // both blocks fit on one screen
   const room = all || fresh.length === few + 1 ? fresh.length : few; // a link instead of a single line saves nothing
   return (
     <>
       {today.length > 0 && <Heading>Pour aujourd’hui</Heading>}
-      {today.map(({ t, p }) => <Task key={taskKey(p, t)} t={t} p={p} ticks={ticks} open={open} />)}
-      {others > 0 && <Text style={s.others}>et {others} autre{others > 1 ? 's' : ''} dans À faire</Text>}
+      {today.map(({ t, p }) => <Task key={rowKey(p, t)} t={t} p={p} ticks={ticks} open={open} today />)}
+      {others > 0 && <Text style={[s.meta, s.rest]}>et {others} autre{others > 1 ? 's' : ''} dans À faire</Text>}
       {fresh.length > 0 && (
         <View style={[s.line, s.newHead]}>
           <Text style={[s.heading, s.flex, s.flat]} accessibilityRole="header">Du nouveau</Text>
-          <Pressable onPress={() => { setAll(false); markSeen(); }} style={s.textButton} accessibilityRole="button"><Text style={s.link}>Tout est vu</Text></Pressable>
+          <TextButton label="Tout est vu" onPress={() => { setAll(false); markSeen(); }} />
         </View>
       )}
       {fresh.slice(0, room).map(({ p, x, kind, text, mark }) => (
-        <Item key={mark} text={text} lines={2} p={p} when={kind} source={x.source} open={open} onPress={() => open({ project: p.id })} />
+        x.by === 'ai' ? ( // closed by the AI: it can be wrong
+          <Item key={mark} text={text} lines={2} kind={kind} wrap right={<PutBack p={p} t={x} ticks={ticks} />} onPress={() => open({ project: p.id })} spoken={p.name} />
+        ) : (
+          <Item key={mark} text={text} lines={2} p={p} kind={kind[0].toLowerCase() + kind.slice(1)} said={x.source && saidLabel(x)} source={x.source} open={open} onPress={() => open({ project: p.id })} />
+        )
       ))}
       {fresh.length > room && (
-        <Pressable onPress={() => setAll(true)} style={s.textButton} accessibilityRole="button"><Text style={s.link}>Voir les {fresh.length} nouveautés</Text></Pressable>
+        <TextButton label={`Voir les ${fresh.length} nouveautés`} onPress={() => setAll(true)} />
       )}
       {(today.length > 0 || fresh.length > 0) && <Heading>Tous les projets</Heading>}
     </>
   );
 }
 
-function Projects({ data, done, query, open }) {
+function Projects({ data, ticks, query, open }) {
   if (!data.projects.length) return <Text style={s.empty}>{NOTHING}</Text>;
   const shown = data.projects.filter((p) => matches(p, query));
   if (!shown.length) return <Text style={s.empty}>Aucun projet ne correspond à « {query} ».</Text>;
   return shown.map((p) => {
-    const todo = p.mine.filter((t) => !done[taskKey(p, t)]).length;
-    const people = [...new Set(p.people)];
+    const todo = p.mine.filter((t) => !ticks.of(p, t)).length, awaited = p.theirs.filter((t) => !ticks.of(p, t)).length;
+    const { people } = p;
     const summary = (p.health === 'off' && p.blocker) || p.state; // empty for "Autre" at first
-    const figures = [todo && `${todo} à faire`, p.theirs.length && `${p.theirs.length} attendu${p.theirs.length > 1 ? 's' : ''}`].filter(Boolean).join(', ');
+    const figures = [todo && `${todo} à faire`, awaited && `${awaited} attendu${awaited > 1 ? 's' : ''}`].filter(Boolean).join(', ');
     return (
-      <Pressable key={p.id} onPress={() => open({ project: p.id })} style={({ pressed }) => [s.project, pressed && s.pressed]} accessibilityRole="button">
+      <Tap key={p.id} onPress={() => open({ project: p.id })} style={s.project}>
         <View style={s.line}>
           <Dot color={p.color} size={10} />
           <Text style={s.projectName} numberOfLines={1}>{p.name}</Text>
@@ -309,17 +418,17 @@ function Projects({ data, done, query, open }) {
         {!!summary && <Text style={s.state} numberOfLines={2}>{summary}</Text>}
         <View style={s.line}>
           <Text style={[s.meta, s.flex]}>{figures || 'Rien en attente'}</Text>
-          <View style={s.stack}>{people.slice(0, 4).map((n, i) => <Avatar key={n} name={n} size={20} overlap={i > 0} />)}
-            {people.length > 4 && <Text style={s.more}>+{people.length - 4}</Text>}</View>
+          <View style={s.faces}>{people.slice(0, 4).map((n, i) => <Avatar key={n} name={n} size={20} overlap={i > 0} />)}
+            {people.length > 4 && <Text style={s.others}>+{people.length - 4}</Text>}</View>
         </View>
-      </Pressable>
+      </Tap>
     );
   });
 }
 
 function Project({ p, ticks, reading }) {
   const { open } = reading;
-  const left = agenda([p], (q, t) => ticks.open(taskKey(q, t))).flatMap((x) => x.items);
+  const left = agenda([p], () => true).flatMap((x) => x.items);
   const stuck = p.health === 'off' && p.blocker; // said once, by the block
   return (
     <>
@@ -330,27 +439,20 @@ function Project({ p, ticks, reading }) {
 
       <Heading count={left.length}>À faire par toi</Heading>
       {!left.length && <Text style={s.meta}>Rien en attente de ton côté.</Text>}
-      {left.map(({ t }) => <Task key={t.what} t={t} p={p} ticks={ticks} open={open} within />)}
-      <Finished items={finishedOf(p, ticks)} ticks={ticks} within />
+      {left.map(({ t }) => <Task key={rowKey(p, t)} t={t} p={p} ticks={ticks} open={open} within />)}
 
       {p.theirs.length > 0 && <Heading count={p.theirs.length}>Attendu des autres</Heading>}
-      {p.theirs.map((t) => {
-        const { when, late } = dates(t);
-        return (
-          <View key={t.from + t.what} style={s.waiting}><View style={s.face}><Avatar name={t.from} size={24} /></View>
-            <Item text={t.what} when={`${t.from}, ${when[0].toLowerCase()}${when.slice(1)}`} late={late} source={t.source} open={open} style={s.flex} /></View>
-        );
-      })}
+      {p.theirs.map((t) => <Task key={rowKey(p, t)} t={t} p={p} ticks={ticks} open={open} within face />)}
+      <GoneLists projects={[p]} ticks={ticks} within />
 
       {p.decisions.length > 0 && <Heading count={p.decisions.length}>Décisions</Heading>}
       {p.decisions.map((d) => (
-        <Item key={d.date + d.text} text={d.text} when={`${d.lean ? 'Pas encore tranché' : 'Décidé'}, le ${shortDate(d.date)}`} source={d.source} open={open}
-          style={[s.decision, { borderColor: d.lean ? C.line2 : p.color }]} />
+        <Item key={d.date + d.text} text={d.text} said={saidLabel(d, d.lean ? 'pas encore tranché, dit' : 'décidé')} source={d.source} open={open} />
       ))}
 
       {p.people.length > 0 && <Heading>Personnes</Heading>}
-      <View style={s.chips}>{[...new Set(p.people)].map((n) => (
-        <Pressable key={n} onPress={() => open({ person: n })} style={s.chip} accessibilityRole="button"><Avatar name={n} size={20} /><Text style={s.chipText}>{n}</Text></Pressable>
+      <View style={s.chips}>{p.people.map((n) => (
+        <Tap key={n} on onPress={() => open({ person: n })} style={s.chip}><Avatar name={n} size={20} /><Text style={s.chipText}>{n}</Text></Tap>
       ))}</View>
 
       <Heading count={p.episodes.length}>Discussions</Heading>
@@ -364,26 +466,34 @@ function Project({ p, ticks, reading }) {
 
 function Todo({ data, ticks, open }) {
   if (!data.projects.length) return <Text style={s.empty}>{NOTHING}</Text>;
-  const sections = agenda(data.projects, (p, t) => ticks.open(taskKey(p, t)));
+  const sections = agenda(data.projects, () => true);
   return (
     <>
       {!sections.length && <Text style={s.empty}>Tout est fait.</Text>}
       {sections.map(({ title, items }) => (
         <View key={title}>
           <Heading count={items.length}>{title}</Heading>
-          {items.map(({ t, p }) => <Task key={taskKey(p, t)} t={t} p={p} ticks={ticks} open={open} />)}
+          {items.map(({ t, p }) => <Task key={rowKey(p, t)} t={t} p={p} ticks={ticks} open={open} today={title === 'Aujourd’hui'} />)}
         </View>
       ))}
-      <Finished items={data.projects.flatMap((p) => finishedOf(p, ticks)).sort((a, b) => (b.t.date ?? '9').localeCompare(a.t.date ?? '9'))} ticks={ticks} />
+      <GoneLists projects={data.projects} ticks={ticks} />
     </>
   );
+}
+
+const FULL_DAYS = 3; // the latest days show their discussions, the others only how many there are
+
+function Talks({ talks, folded, reading }) {
+  const [shown, setShown] = useState(!folded);
+  if (!shown) return <TextButton label={`${talks.length} discussion${talks.length > 1 ? 's' : ''}`} onPress={() => setShown(true)} accessibilityState={{ expanded: false }} />;
+  return talks.map(({ e, p }) => <Episode key={p.id + e.start + e.title} e={e} color={p.color} projectName={p.name} reading={reading} />);
 }
 
 // Every day with speech, or with a discussion in the dashboard, latest first.
 function Days({ data, api, pairing, query, setQuery, reading }) {
   const { open } = reading;
   const talks = new Map(data ? timeline(data.projects) : []);
-  const spoken = new Map((api.data?.days ?? []).map((d) => [d.day, d]));
+  const spoken = new Map([...(api.data?.days ?? []), ...(api.data?.silent_days ?? [])].map((d) => [d.day, d]));
   const days = [...new Set([...talks.keys(), ...spoken.keys()])].sort().reverse();
   return (
     <>
@@ -392,12 +502,10 @@ function Days({ data, api, pairing, query, setQuery, reading }) {
         <>
           {api.error && <Text style={s.stale}>{api.error}</Text>}
           {!days.length && !api.error && <Text style={s.empty}>{api.loading ? 'Chargement…' : 'Rien encore. Enregistre une minute : le texte arrive ici quelques minutes après.'}</Text>}
-          {days.map((day) => (
+          {days.map((day, i) => (
             <View key={day}>
               <DayHead day={day} info={spoken.get(day)} open={open} />
-              {(talks.get(day) ?? []).map(({ e, p }) => (
-                <Episode key={p.id + e.start + e.title} e={e} color={p.color} projectName={p.name} reading={reading} />
-              ))}
+              {talks.has(day) && <Talks talks={talks.get(day)} folded={i >= FULL_DAYS} reading={reading} />}
             </View>
           ))}
         </>
@@ -407,27 +515,72 @@ function Days({ data, api, pairing, query, setQuery, reading }) {
 }
 
 const People = ({ data, open }) => !data.projects.length ? <Text style={s.empty}>{NOTHING}</Text> : peopleOf(data.projects).map((x) => (
-  <Pressable key={x.name} onPress={() => open({ person: x.name })} style={({ pressed }) => [s.person, pressed && s.pressed]} accessibilityRole="button">
+  <Tap key={x.name} onPress={() => open({ person: x.name })} style={s.person}>
     <Avatar name={x.name} size={40} />
     <View style={s.flex}><Text style={s.strong}>{x.name}</Text><Text style={s.meta} numberOfLines={1}>{x.projects.map((p) => p.name).join(', ')}</Text></View>
-    <Text style={s.meta}>{x.episodes.length} échange{x.episodes.length > 1 ? 's' : ''}</Text>
-  </Pressable>
+    {x.episodes.length > 0 && <Text style={s.meta}>{x.episodes.length} échange{x.episodes.length > 1 ? 's' : ''}</Text>}
+  </Tap>
 ));
 
-function Person({ data, name, reading }) {
+const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+// The name was misheard, or this is someone already known under another name. `rename(to)`.
+function CorrectName({ name, others, rename }) {
+  const [typed, setTyped] = useState(null); // null: closed
+  const [asking, setAsking] = useState(null); // the known person it would become
+  const start = useRef(name); // in the field when it opens. Fixed while typing: a value sent back at each letter loses some
+  const next = (typed ?? '').trim().replace(/\s+/g, ' ');
+  const save = () => {
+    const known = others.find((n) => sameName(n, next));
+    if (known) { Keyboard.dismiss(); start.current = next; setAsking(known); } else rename(next);
+  };
+  if (typed === null) return <TextButton label="Corriger le nom" onPress={() => { start.current = name; setTyped(name); }} />;
+  if (asking) {
+    return (
+      <View style={s.correct}>
+        <Text style={s.lead} accessibilityLiveRegion="polite">{name} et {asking} sont la même personne ?</Text>
+        <View style={s.chips}>
+          <Tap on onPress={() => rename(asking)} style={s.chip}><Text style={s.chipText}>Oui, la même</Text></Tap>
+          <Tap on onPress={() => setAsking(null)} style={s.chip}><Text style={s.chipText}>Non</Text></Tap>
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={s.correct}>
+      <TextInput defaultValue={start.current} onChangeText={setTyped} style={s.search} autoFocus autoCorrect={false} autoCapitalize="words" maxLength={60} returnKeyType="done"
+        onSubmitEditing={() => next && next !== name && save()} cursorColor={C.text} selectionColor={C.line3} accessibilityLabel={`Vrai nom de ${name}`} />
+      <View style={s.chips}>
+        <Tap on disabled={!next || next === name} onPress={save} style={s.chip} accessibilityState={{ disabled: !next || next === name }}><Text style={[s.chipText, (!next || next === name) && s.off]}>Enregistrer</Text></Tap>
+        <Tap on onPress={() => setTyped(null)} style={s.chip}><Text style={s.chipText}>Annuler</Text></Tap>
+      </View>
+    </View>
+  );
+}
+
+function Person({ data, name, ticks, act, rename, reading }) {
   const { open } = reading;
-  const x = peopleOf(data.projects).find((q) => q.name === name);
+  const all = peopleOf(data.projects), x = all.find((q) => sameName(q.name, name));
   if (!x) return <Text style={s.empty}>Personne introuvable.</Text>;
+  const heard = Object.keys(data.names).filter((n) => sameName(data.names[n], x.name));
   return (
     <>
-      <View style={[s.line, s.gapBelow]}><Avatar name={name} size={48} /><Text style={s.title}>{name}</Text></View>
+      <View style={[s.line, s.gapBelow]}><Avatar name={x.name} size={48} /><Text style={s.title} accessibilityRole="header">{x.name}</Text></View>
+      {heard.map((n) => (
+        <View key={n} style={s.line}>
+          <Text style={[s.meta, s.shrink]}>Aussi entendu : {n}</Text>
+          <TextButton label="Séparer" onPress={() => act([nameAct(n, null)])} accessibilityLabel={`Séparer ${n} de ${x.name}`} />
+        </View>
+      ))}
+      {data.apart.filter(({ was }) => sameName(was, x.name)).map(({ heard: n }) => <Text key={n} style={s.meta}>{n} : à part dès que ton PC aura répondu.</Text>)}
+      <CorrectName key={x.name} name={x.name} others={all.map((q) => q.name).filter((n) => !sameName(n, x.name))} rename={(to) => act([nameAct(x.name, to)]) && rename(to)} />
       <View style={s.chips}>{x.projects.map((p) => (
-        <Pressable key={p.id} onPress={() => open({ project: p.id })} style={s.chip} accessibilityRole="button"><Dot color={p.color} /><Text style={s.chipText}>{p.name}</Text></Pressable>
+        <Tap key={p.id} on onPress={() => open({ project: p.id })} style={s.chip}><Dot color={p.color} /><Text style={s.chipText}>{p.name}</Text></Tap>
       ))}</View>
       <Heading>Ce que tu attends</Heading>
       {!x.awaited.length && <Text style={s.meta}>Rien pour le moment.</Text>}
-      {x.awaited.map(({ t, p }) => <Item key={p.id + t.what} text={t.what} p={p} {...dates(t)} source={t.source} open={open} />)}
-      <Heading count={x.episodes.length}>Échanges</Heading>
+      {x.awaited.map(({ t, p }) => <Task key={rowKey(p, t)} t={t} p={p} ticks={ticks} open={open} />)}
+      {x.episodes.length > 0 && <Heading count={x.episodes.length}>Échanges</Heading>}
       {x.episodes.map(({ e, p }) => <View key={e.date + e.start + e.title}><Text style={s.day}>{dayLabel(e.date)}</Text><Episode e={e} color={p.color} projectName={p.name} reading={reading} /></View>)}
     </>
   );
@@ -438,15 +591,20 @@ const TITLES = { projects: 'Projets', todo: 'À faire', activity: 'Journées', p
 const places = new Map(); // where each tab was scrolled to, kept when the recorder replaces this screen
 
 // `trail`: pages opened from the tab (a project, a person, a day), last one on screen. A day covers the page it
-// was opened from, which stays as it was.
-export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair, onAi }) {
-  const { data, done, toggle, seen, markSeen, error, loading, load } = store;
+// was opened from, which stays as it was. `headed`: the title of a tab is drawn above, by App.js.
+export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair, onAi, headed }) {
+  const { act, acts, seen, markSeen, error, loading, load } = store;
   const paired = !!pairing;
   const [query, setQuery] = useState('');
   const [words, setWords] = useState('');
   const [pulled, setPulled] = useState(false);
   const api = useApi(pairing, 'days');
-  const ticks = useTicks(done, toggle);
+  const ticks = useTicks(store);
+  // What the bar can still undo is not applied yet: its row stays in place.
+  const data = useMemo(() => {
+    const held = new Set(ticks.fresh.map((x) => x.id));
+    return store.data && applyActs(store.data, acts.filter((a) => !held.has(a.id)));
+  }, [store.data, acts, ticks.fresh]);
   const scroll = useRef(null);
   const day = trail.at(-1)?.day ? trail.at(-1) : null;
   const under = day ? trail.slice(0, -1) : trail;
@@ -497,30 +655,32 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
       <ScrollView ref={scroll} style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled"
         onScroll={onScroll} onMomentumScrollEnd={onScroll} scrollEventThrottle={16} onContentSizeChange={onGrown} onScrollBeginDrag={() => { wanted.current = null; }}
         accessibilityElementsHidden={!!day} importantForAccessibility={day ? 'no-hide-descendants' : 'auto'}
-        refreshControl={<RefreshControl refreshing={(loading && !!data) || (pulled && api.loading)} onRefresh={() => { setPulled(true); load(); api.load(); }} tintColor={C.dim} colors={[C.accent]} progressBackgroundColor={C.raised} />}>
+        refreshControl={<RefreshControl refreshing={(loading && !!data) || (pulled && api.loading)} onRefresh={() => { setPulled(true); load(); api.load(); }} tintColor={C.dim} colors={[C.text]} progressBackgroundColor={C.raised} />}>
         {page ? (
-          <Pressable onPress={back} style={s.back} accessibilityRole="button"><Text style={s.link}>‹ Retour</Text></Pressable>
-        ) : (
+          <TextButton label="‹ Retour" onPress={back} style={s.back} />
+        ) : !headed && (
           <Text style={[s.title, s.gapBelow]} accessibilityRole="header">{TITLES[tab]}</Text>
         )}
         {error && data && tab !== 'activity' && <Text style={s.stale}>{error} {data.updated ? `Dernière version du ${shortDate(data.updated.slice(0, 10))}.` : ''}</Text>}
 
         {!page && tab !== 'activity' && data && ['missing', 'refused'].includes(data.ai) && (
-          <Pressable onPress={onAi} style={({ pressed }) => [s.connect, pressed && s.pressed]} accessibilityRole="button">
+          <Tap on onPress={onAi} style={s.connect}>
             <Text style={s.strong}>{data.ai === 'missing' ? 'Branche ton IA' : 'Ton IA ne répond plus'}</Text>
             <Text style={s.body}>{data.ai === 'missing' ? 'Elle lit tes textes et remplit cette page. Il te faut ton propre compte Claude ou une clé API.' : 'Ta clé est refusée ou n’a plus de crédit.'}</Text>
-            <Text style={s.link}>{data.ai === 'missing' ? 'Brancher' : 'Corriger'}</Text>
-          </Pressable>
+            <Text style={s.link}>{data.ai === 'missing' ? 'Brancher ›' : 'Corriger ›'}</Text>
+          </Tap>
         )}
         {!page && tab === 'activity' && paired ? (
           <Days data={data} api={api} pairing={pairing} query={words} setQuery={setWords} reading={reading} />
         ) : !data ? (
           <View style={s.welcome}>
             <Text style={s.lead}>{!paired ? 'Relie BigBro à ton PC pour voir tes projets, tes tâches et tes discussions.' : loading ? 'Chargement…' : error}</Text>
-            {!loading && <Pressable onPress={paired ? load : onPair} style={s.primary} accessibilityRole="button"><Text style={s.primaryText}>{paired ? 'Réessayer' : 'Relier un PC'}</Text></Pressable>}
+            {!loading && <Pressable onPress={paired ? load : onPair} style={({ pressed }) => [s.primary, pressed && s.primaryOn]} accessibilityRole="button"><Text style={s.primaryText}>{paired ? 'Réessayer' : 'Relier un PC'}</Text></Pressable>}
           </View>
         ) : page ? (
-          project ? <Project key={project.id} p={project} ticks={ticks} reading={reading} /> : <Person key={page.person} data={data} name={page.person} reading={reading} />
+          project ? <Project key={project.id} p={project} ticks={ticks} reading={reading} /> : (
+            <Person key={page.person} data={data} name={page.person} ticks={ticks} act={act} rename={(to) => setTrail([...trail.slice(0, -1), { person: to }])} reading={reading} />
+          )
         ) : (
           <>
             {tab === 'projects' && (
@@ -528,7 +688,7 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
                 <TextInput value={query} onChangeText={setQuery} placeholder="Chercher un projet, une personne, un mot"
                   placeholderTextColor={C.dim} style={s.search} clearButtonMode="while-editing" autoCorrect={false} accessibilityLabel="Chercher" />
                 {!query.trim() && <Morning data={data} seen={seen} markSeen={markSeen} ticks={ticks} open={open} />}
-                <Projects data={data} done={done} query={query} open={open} />
+                <Projects data={data} ticks={ticks} query={query} open={open} />
                 {!!data.updated && <Text style={s.updated}>À jour des discussions du {shortDate(data.updated.slice(0, 10))}, {data.updated.slice(11, 16)}</Text>}
               </>
             )}
@@ -537,11 +697,11 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
           </>
         )}
       </ScrollView>
-      {day && <View style={s.over} accessibilityViewIsModal><Day key={day.day + (day.from ?? '')} pairing={pairing} date={day.day} from={day.from} onBack={back} /></View>}
+      {day && <View style={s.over} accessibilityViewIsModal><Day key={day.day + (day.from ?? '') + (day.find ?? '')} pairing={pairing} date={day.day} from={day.from} find={day.find} board={data} open={open} onBack={back} /></View>}
       {ticks.fresh.length > 0 && (
         <View style={s.bar}>
-          <Text style={[s.body, s.flex]}>{ticks.fresh.length > 1 ? `${ticks.fresh.length} tâches faites` : 'C’est fait'}</Text>
-          <Pressable onPress={ticks.undo} style={({ pressed }) => [s.undo, pressed && s.pressed]} accessibilityRole="button"><Text style={s.link}>Annuler</Text></Pressable>
+          <Text style={[s.body, s.flex]}>{undoLabel(ticks.fresh)}</Text>
+          <Tap on onPress={ticks.undo} style={s.undo}><Text style={s.link}>Annuler</Text></Tap>
         </View>
       )}
     </View>
@@ -554,57 +714,69 @@ const s = StyleSheet.create({
   content: { paddingTop: 16, paddingHorizontal: 20, paddingBottom: 88 }, // the undo bar never hides the end
   over: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg },
   bar: { position: 'absolute', left: 12, right: 12, bottom: 12, flexDirection: 'row', alignItems: 'center', paddingLeft: 16, borderRadius: 12, backgroundColor: C.line2 },
-  undo: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 16 },
+  undo: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 16, borderRadius: 12 },
   title: { ...T.title, color: C.text, flexShrink: 1 },
   gapBelow: { marginBottom: 12 },
   line: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  back: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingRight: 16, marginBottom: 4 },
-  link: { ...T.body, color: C.link, fontWeight: '500' },
+  back: { paddingRight: 16, marginBottom: 4 },
+  link: { ...T.body, color: C.text, fontWeight: '600' },
   textButton: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' },
   search: { minHeight: 44, borderRadius: 10, backgroundColor: C.raised, color: C.text, fontSize: T.body.fontSize, paddingHorizontal: 16, paddingVertical: 8 },
   project: { paddingVertical: 12, gap: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: C.line2 },
-  pressed: { opacity: 0.6 },
-  touched: { backgroundColor: C.raised, borderRadius: 8 },
+  target: { position: 'absolute', top: 0, bottom: 0, left: -8, right: -8 },
+  touched: { position: 'absolute', top: 0, bottom: 0, left: -8, right: -8, borderRadius: 8, backgroundColor: C.raised },
+  touchedOn: { backgroundColor: C.line3 },
   projectName: { ...T.body, flex: 1, color: C.text, fontWeight: '600' },
   state: { ...T.small, color: C.soft },
   pill: { borderRadius: 6, paddingHorizontal: 8, paddingVertical: 2 },
   pillText: { ...T.small, fontWeight: '600' },
-  stack: { flexDirection: 'row', alignItems: 'center' },
+  faces: { flexDirection: 'row', alignItems: 'center' },
   avatar: { alignItems: 'center', justifyContent: 'center' },
   overlap: { marginLeft: -4, borderWidth: 1.5, borderColor: C.bg, width: 23, height: 23, borderRadius: 12 },
-  more: { ...T.small, color: C.dim, marginLeft: 4 },
   lead: { ...T.body, color: C.text },
   blocker: { marginBottom: 12, padding: 16, borderRadius: 12, backgroundColor: '#2a1515', gap: 4 },
   blockerTitle: { ...T.small, color: C.red, fontWeight: '600' },
   heading: { ...T.head, color: C.text, marginTop: 24, marginBottom: 4 },
   flat: { marginTop: 0, marginBottom: 0 },
   newHead: { marginTop: 12 },
-  others: { ...T.small, color: C.dim, marginLeft: 34 },
+  others: { ...T.small, color: C.dim, marginLeft: 4 },
   count: { color: C.dim, fontWeight: '400' },
   body: { ...T.body, color: C.soft },
   strong: { ...T.body, color: C.text, fontWeight: '600' },
   meta: { ...T.small, color: C.dim },
   late: { color: C.red },
+  off: { color: C.dim },
+  rest: { marginLeft: 34 },
   item: { flexDirection: 'row', gap: 12, paddingTop: 8, minHeight: 44 },
+  itemText: { ...T.body, color: C.text },
+  top: { flexDirection: 'row', gap: 12 },
+  due: { maxWidth: '45%', marginTop: 1 },
+  dueText: { ...T.small, color: C.soft, textAlign: 'right' },
+  stacked: { textAlign: 'left', marginTop: 2 },
   under: { flexDirection: 'row', columnGap: 12 },
-  wrap: { flexWrap: 'wrap' },
-  facts: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, alignSelf: 'flex-start', paddingTop: 2, paddingBottom: 8 },
-  from: { flexShrink: 1 },
-  source: { minWidth: 44, minHeight: 44, marginTop: -8, paddingTop: 10 }, // the target is larger than the text, mostly below it
-  sourceText: { ...T.small, color: C.link, fontWeight: '500' },
+  stack: { alignItems: 'flex-start' },
+  dot: { marginRight: 8 },
+  facts: { flexDirection: 'row', alignSelf: 'flex-start', paddingTop: 2, paddingBottom: 8 },
+  shrink: { flexShrink: 1 },
+  source: { flexDirection: 'row', gap: 4, minWidth: 44, minHeight: 44, marginTop: -8, paddingTop: 10 }, // the target is larger than the text, mostly below it
+  unlinked: { paddingTop: 2, paddingBottom: 8 },
+  putBack: { marginTop: -10 },
+  more: { width: 44, height: 44, marginTop: -8, marginLeft: -12, marginRight: -20, paddingTop: 11, alignItems: 'center', gap: 3, borderRadius: 8 },
+  moreOn: { backgroundColor: C.raised },
+  moreDot: { width: 3, height: 3, borderRadius: 1.5, backgroundColor: C.box },
+  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginLeft: 34, paddingBottom: 12 },
+  correct: { gap: 12, marginBottom: 12 },
   box: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: C.box, alignItems: 'center', justifyContent: 'center' },
-  boxOn: { backgroundColor: C.accent, borderColor: C.accent },
-  tick: { color: '#fff', fontSize: 14, fontWeight: '700', lineHeight: 17 },
+  boxOn: { backgroundColor: C.text, borderColor: C.text },
+  tick: { color: C.bg, fontSize: 14, fontWeight: '700', lineHeight: 17 },
   struck: { color: C.dim, textDecorationLine: 'line-through' },
-  waiting: { flexDirection: 'row', gap: 12 },
-  face: { marginTop: 7 },
-  decision: { borderLeftWidth: 3, paddingLeft: 12, paddingTop: 0, marginVertical: 8 },
+  face: { marginTop: -1 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 16, borderRadius: 22, backgroundColor: C.raised },
   chipText: { ...T.small, color: C.soft },
   day: { ...T.small, color: C.dim, fontWeight: '500', marginTop: 16, marginBottom: 4 },
   episode: { flexDirection: 'row', gap: 12, paddingVertical: 8 },
-  time: { ...T.small, color: C.dim, minWidth: 40, fontVariant: ['tabular-nums'] },
+  time: { fontVariant: ['tabular-nums'] },
   rail: { width: 3, borderRadius: 2 },
   talk: { minHeight: 44 },
   blocking: { ...T.small, color: C.red },
@@ -616,6 +788,7 @@ const s = StyleSheet.create({
   empty: { ...T.body, color: C.dim, marginTop: 24 },
   connect: { backgroundColor: C.raised, borderRadius: 12, padding: 16, gap: 4, marginBottom: 12 },
   welcome: { marginTop: 16, gap: 24 },
-  primary: { backgroundColor: C.accent, borderRadius: 12, paddingVertical: 16, alignItems: 'center' },
-  primaryText: { ...T.body, color: '#fff', fontWeight: '600' },
+  primary: { backgroundColor: C.text, borderRadius: 12, paddingVertical: 16, alignItems: 'center' },
+  primaryOn: { backgroundColor: C.soft },
+  primaryText: { ...T.body, color: C.bg, fontWeight: '600' },
 });

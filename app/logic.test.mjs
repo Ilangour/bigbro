@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt, looksLikeKey, accountId, accountName, deletedOn, partsToErase, daysTo, dueLabel, agenda, snapshot, news } from './logic.js';
+import { PART_S, pairingLink, recordingPrefix, partName, msUntilPartEnd, parsePairing, uploadUrl, basicAuth, outcome, sendAll, dayLabel, matches, timeline, peopleOf, pcState, spoken, speakerName, excerpt, looksLikeKey, accountId, accountName, deletedOn, partsToErase, daysTo, dueLabel, agenda, dueShort, saidLabel, snapshot, news, openMark } from './logic.js';
 
 test('names match what the transcriber parses', () => {
   const prefix = recordingPrefix(new Date(2026, 11, 2, 9, 5, 7));
@@ -157,4 +157,30 @@ test('news: only what was not there at the last "Tout est vu"', () => {
   const after = board(project('a', { mine: [{ what: 'x' }, { what: 'new' }], theirs: [{ from: 'Max', what: 'new' }] }), project('b', { health: 'off', blocker: 'Stuck' }));
   assert.deepEqual(news(after, seen).map((n) => [n.p.id, n.kind, n.text]), [['b', 'Bloqué', 'Stuck'], ['a', 'À faire', 'new'], ['a', 'Attendu de Max', 'new']]);
   assert.deepEqual(news(after, snapshot(after)), []);
+  assert.equal(news(board(project('a', { theirs: [{ from: 'Odile', what: 'w' }] })), seen)[0].kind, 'Attendu d’Odile');
+});
+
+test('a due date and the moment it was said cannot be confused', () => {
+  const now = new Date(2026, 11, 25, 9); // a Friday
+  const short = (due_on) => dueShort({ due_on }, now)?.text;
+  assert.deepEqual(['2026-12-23', '2026-12-25', '2026-12-26', '2026-12-29', '2026-12-31', '2027-01-01', '2027-01-07'].map(short),
+    ['2 j de retard', 'aujourd’hui', 'demain', 'mardi', 'jeudi', '1 janv.', '7 janv.']);
+  assert.deepEqual(dueShort({ due_on: '2026-12-23' }, now), { text: '2 j de retard', late: true, spoken: 'en retard de 2 jours' });
+  assert.equal(dueShort({ due: 'mardi', due_on: 'mardi' }, now).text, 'pour mardi');
+  assert.equal(dueShort({ due: null }, now), null);
+  const said = (date, time) => saidLabel({ source: { date, time } }, undefined, now);
+  assert.deepEqual([said('2026-12-25', '09:12:03'), said('2026-12-24', '17:45:00'), said('2026-12-18', '10:00:00')], ['dit à 09:12', 'dit hier, 17:45', 'dit le 18 déc.']);
+  assert.equal(saidLabel({ date: '2026-12-24', source: { date: '2026-12-24', time: '17:40:00' } }, 'décidé', now), 'décidé hier, 17:40');
+  assert.deepEqual(['2026-12-25', '2026-12-24', '2026-12-01', 'x'].map((since) => saidLabel({ since }, 'dit', now)), ['dit aujourd’hui', 'dit hier', 'dit le 1 déc.', null]);
+});
+
+test('news: what the AI closed, until it is seen; a name has a capital and one line', () => {
+  const closed = (by) => ({ projects: [project('a', { done: [{ what: 'x', date: '2026-12-24', at: '2026-12-24T10:00:00', by }], refused: [{ what: 'y', date: '2026-12-24', at: '2026-12-24T10:00:00', by }] })] });
+  const seen = snapshot({ projects: [project('a')] });
+  assert.deepEqual(news(closed('ai'), seen).map((n) => [n.kind, n.text]), [['Fini d’après ce qui a été dit', 'x'], ['Enlevé, remplacé par autre chose', 'y']]);
+  assert.deepEqual([news(closed('you'), seen), news(closed('ai'), snapshot(closed('ai')))], [[], []]);
+  const back = { projects: [project('a', { mine: [{ what: 'x' }] })] };
+  assert.deepEqual(news(back, { ...seen, entries: [openMark(back.projects[0], { what: 'x' })] }), []); // put back by the person
+  const names = peopleOf([{ people: ['odile', 'Odile', 'leo'], theirs: [{ from: 'ODILE', what: 'z' }], episodes: [{ date: '2026-12-24', start: '09:00', people: ['odile', 'Odile'] }] }]);
+  assert.deepEqual(names.map((x) => [x.name, x.episodes.length, x.awaited.length]), [['Odile', 1, 1], ['Leo', 0, 0]]);
 });
