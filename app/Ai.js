@@ -59,7 +59,7 @@ export default function Ai({ pairing, state, onClose, onSent }) {
           cursorColor={C.text} selectionHandleColor={C.text} selectionColor={SELECTION}
           secureTextEntry autoCapitalize="none" autoCorrect={false} autoComplete="off" accessibilityLabel="Clé API" />
         {key.length > 0 && !looksLikeKey(key) && <Text style={s.warn}>Une clé Anthropic commence par sk-ant-.</Text>}
-        <Button style={s.gap} label={busy ? 'Envoi…' : 'Brancher'} off={busy || !looksLikeKey(key)} onPress={() => send(key.trim(), 'Clé reçue par le PC. Ton tableau se remplit dans les minutes qui suivent.')} />
+        <Button style={s.gap} label={busy ? 'Envoi…' : 'Brancher'} off={busy || !looksLikeKey(key)} onPress={() => send(key.trim(), `Clé reçue par le PC. Ton tableau se remplit ${state ? 'dans les minutes qui suivent' : 'si le tableau de bord y est installé'}.`)} />
         {note && <Text style={[s.text, s.gap, note.ok ? s.ok : s.warn]}>{note.text}</Text>}
 
         <Text style={s.heading}>Avec ton abonnement Claude</Text>

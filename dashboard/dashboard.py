@@ -11,15 +11,16 @@ with their own for the others, because a Claude subscription is for the person w
 API key from the app (kept in infra/compose/secrets/anthropic-<owner>), or sign in themselves, on this
 machine, with claude-login.sh. The text of the transcripts is sent to Anthropic, never the audio.
 
-What the person decides in the app (a task done or refused, a name corrected) arrives as act-*.json files, kept
-in acts.jsonl. home/dashboard.json stays the AI's board, never corrected: what is published, and shown to Claude,
-is view(board, acts), worked out again each time.
+What the person decides in the app (a task done, refused or corrected, a name corrected) arrives as act-*.json
+files, kept in acts.jsonl. home/dashboard.json stays the AI's board, never corrected: what is published, and shown
+to Claude, is view(board, acts), worked out again each time.
 
   dashboard.py <owner>              process what is new
   dashboard.py <owner> --skip-all   mark every present transcript as processed (existing dashboard)
 """
 import argparse, copy, fcntl, json, os, re, shutil, subprocess, sys, tempfile, unicodedata
 from datetime import date, datetime, timedelta
+from itertools import filterfalse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -29,6 +30,7 @@ MODEL = os.environ.get("DASHBOARD_MODEL", "opus")
 EFFORT = os.environ.get("DASHBOARD_EFFORT", "high")
 MAX_CHARS = 120_000   # of transcript per request; the rest follows in the next one
 KEEP = 300            # earlier versions kept in history/
+PUBLISHED = 50        # finished, and refused, tasks sent to the phone for each project: it downloads them every minute
 WAITS = [2, 10, 30, 60]  # minutes before asking again after 1, 2, 3, 4 or more failures in a row
 COLORS = ["#4ea7c9", "#8f84e0", "#5fb987", "#d49a3c", "#d9779b", "#e08a5b", "#8aa2c2", "#b5b14a", "#5aa9a0", "#a98be0"]
 DAY, HOUR = r"^\d{4}-\d\d-\d\d$", r"^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$"
@@ -51,8 +53,9 @@ SCHEMA = obj(
                          people=many(TEXT), block=FLAG, summary=TEXT,
                          excerpt=many(obj(time=TEXT, who=TEXT, text=TEXT)))),
     todo=many(obj(project=TEXT, what=TEXT, since=TEXT, due=MAYBE, due_on=MAYBE, source=SOURCE)),
-    awaited=many(obj(project=TEXT, who=TEXT, what=TEXT, since=TEXT, due=MAYBE, due_on=MAYBE, source=SOURCE)),
+    awaited=many(obj(project=TEXT, who=TEXT, named=FLAG, what=TEXT, since=TEXT, due=MAYBE, due_on=MAYBE, source=SOURCE)),
     closed=many(obj(id=TEXT, how={"enum": ["done", "dropped"]})),
+    changed=many(obj(id=TEXT, due=MAYBE, due_on=MAYBE, source=SOURCE)),
     decisions=many(obj(project=TEXT, date=TEXT, text=TEXT, lean=FLAG, source=SOURCE)),
     settled=many(TEXT),
     private={"type": "integer"},
@@ -84,7 +87,7 @@ def is_day(d):
 
 def words(t):
     """The words alone: no case, accents, punctuation or hesitations."""
-    plain = "".join(c for c in unicodedata.normalize("NFD", t.casefold().replace("œ", "oe")) if not unicodedata.combining(c))
+    plain = "".join(filterfalse(unicodedata.combining, unicodedata.normalize("NFD", t.casefold().replace("œ", "oe"))))
     return " " + "".join(f"{w} " for w in re.findall(r"\d+|[^\W\d_]+", plain) if w not in ("euh", "heu", "hum", "hmm"))
 
 
@@ -97,6 +100,11 @@ def later(x, at):
     """Was this entry said after `at`? Both are the time shown by the phone. Without a source only the day is known."""
     q = x.get("source")
     return f"{q['date']}T{q['time']}" > at[:19] if q else x["since"] > at[:10]
+
+
+def as_first(x):
+    """A task as it was before the AI moved its date (see `changed` in apply())."""
+    return {k: v for k, v in x.items() if k not in ("due", "due_on", "source", "first")} | x["first"] if "first" in x else x
 
 
 def by_time(acts):
@@ -112,28 +120,45 @@ def reopened(a):
 
 def about(board, acts):
     """What each act on a task is about: [(act, the entries it applies to)]. By id and text; when that id no longer
-    holds that text (ids start again after an erasure), by the words."""
+    holds that text (ids start again after an erasure), by the words. The text is the AI's; an app that does not know
+    `was` sends the words the person gave."""
     entries = [(p["id"], x) for p in board["projects"] for name in ("mine", "theirs", "done", "refused")
                for x in p.get(name, []) if "since" in x]  # the finished tasks of older versions have only a text and a date
-    ids, projects, alike = {x.get("id"): key(x["what"]) for _, x in entries}, {p["id"] for p in board["projects"]}, {}
+    projects, alike, given = {p["id"] for p in board["projects"]}, {}, {}  # words -> entries: the AI's words, the person's
     for e in entries:
         alike.setdefault(key(e[1]["what"]), []).append(e)
-    out = []
+
+    def find(a, those):
+        same = those.get(key(a["text"]), [])
+        return [e for e in same if a["entry"] and e[1].get("id") == a["entry"]] or [
+            (p, x) for p, x in same if (p == a["project"] or a["project"] not in projects) and not later(as_first(x), a["at"])]
+    found = {}
     for a in acts:
-        k = key(a["text"])
-        if a["entry"] and ids.get(a["entry"]) == k:
-            out.append((a, [x for _, x in alike[k] if x.get("id") == a["entry"]]))
-        else:
-            out.append((a, [x for p, x in alike.get(k, []) if (p == a["project"] or a["project"] not in projects) and not later(x, a["at"])]))
-    return out
+        if a["set"] == "edit":
+            found[a["id"]] = find(a, alike)
+            if "what" in a:
+                given.setdefault(key(a["what"]), []).extend(found[a["id"]])
+    return [(a, [x for _, x in (found[a["id"]] if a["set"] == "edit" else find(a, alike) or find(a, given))])
+            for a in acts if a["set"] in ("state", "edit")]
 
 
 def remember(board, acts):
     """Copies in each act the task it is about, whole: an erasure can take it off the board, and Claude, told that it was
     refused or done, does not add it again. An act that matches nothing keeps what it had."""
-    task = {a["id"]: {k: v for k, v in entries[0].items() if k not in ("id", "date", "at", "by")}
-            for a, entries in about(board, [a for a in acts if a["set"] == "state"]) if entries}
+    task = {a["id"]: {k: v for k, v in entries[0].items() if k not in ("id", "date", "at", "by")} for a, entries in about(board, acts) if entries}
     return [a | {"task": task[a["id"]]} if a["id"] in task else a for a in acts]
+
+
+def correct(x, edits):
+    """The words and the due date the person gave to a task, in place. edits: the last act on each field."""
+    if (a := edits.get("what")) and a["what"] != x["what"]:
+        x["was"], x["what"] = x["what"], a["what"]
+    if a := edits.get("due_on"):
+        spot = lambda q: q and (q["date"], q["time"])
+        if spot(x.get("source")) == spot(a["source"]) or not later(x, a["at"]):  # else the AI heard another date since then
+            x.pop("due", None)
+            x.pop("due_on", None)
+            x |= {"due_on": a["due_on"]} if a["due_on"] else {}
 
 
 def renamer(acts, heard):
@@ -166,15 +191,21 @@ def renamer(acts, heard):
 def view(board, acts):
     """The board to show: the AI's board and what the person decided. Changes neither."""
     board, acts = with_ids(copy.deepcopy(board)), by_time(acts)
-    said, lost = {}, {}  # the last act on each entry; on each task that left the board (an erasure)
-    for a, entries in about(board, [a for a in acts if a["set"] == "state"]):
+    said, lost, edits = {}, {}, {}  # the last act on each entry; on each task that left the board (an erasure); the corrections of both
+    for a, entries in about(board, acts):
+        k = a["project"], key(a.get("task", {}).get("what") or a["text"])
+        if a["set"] == "edit":
+            for e in map(id, entries) if entries else [k]:
+                edits.setdefault(e, {}).update({field: a for field in ("what", "due_on") if field in a})
+            continue
         for x in entries:
             said[id(x)] = a
         if not entries:
-            k = a["project"], key(a["text"])
             lost[k] = a | {"known": a.get("task") or lost.get(k, {}).get("known")}
     for p in board["projects"]:
         p.setdefault("refused", [])
+        for x in (x for name in ("mine", "theirs", "done", "refused") for x in p[name] if id(x) in edits):
+            correct(x, edits[id(x)])
         moves = [(x, name) for name in ("mine", "theirs", "done", "refused") for x in p[name] if id(x) in said]
         for x, name in moves:
             a, closed = said[id(x)], name in ("done", "refused")
@@ -185,26 +216,39 @@ def view(board, acts):
                 p["theirs" if "from" in x else "mine"].insert(0, {k: v for k, v in x.items() if k not in ("date", "at", "by")})
             else:
                 p[a["to"]].insert(0, x | {"date": a["at"][:10], "at": a["at"], "by": "you"})
-        for (project, _), a in lost.items():  # still known: Claude must not propose it again
+        for (project, k), a in lost.items():  # still known: Claude must not propose it again
             if project != p["id"]:
                 continue
             x = a["known"] or {"what": a["text"], "since": (a["source"] or {"date": a["at"][:10]})["date"]} | (
                 {"from": "?"} if (a["entry"] or "").startswith("w") else {})
+            correct(x := {**x}, edits.get((project, k), {}))
             if a["to"] != "open":
                 p[a["to"]].insert(0, x | {"date": a["at"][:10], "at": a["at"], "by": "you"})
             elif "task" not in a:  # put back once off the board. Before that, Claude reads it again and adds it itself
-                p["theirs" if "from" in x else "mine"].insert(0, {**x})
+                p["theirs" if "from" in x else "mine"].insert(0, x)
         for name in ("done", "refused"):
             p[name].sort(key=lambda x: x.get("at", x["date"]), reverse=True)
     lists = [p["people"] for p in board["projects"]] + [e["people"] for p in board["projects"] for e in p["episodes"]]
     waited = [x for p in board["projects"] for name in ("theirs", "done", "refused") for x in p[name] if "from" in x]
     name, board["names"] = renamer([a for a in acts if a["set"] == "name"], [n for l in lists for n in l] + [x["from"] for x in waited])
     for l in lists:
-        l[:] = dict.fromkeys(map(name, l))
+        l[:] = dict.fromkeys(name(n) for n in l if n != "?")  # "?": nobody, written by older versions
     for x in waited:
         x["from"] = name(x["from"])
     board["heard"] = [a["id"] for a in acts[-500:]]  # the app keeps each act until it is here
     return board
+
+
+def to_publish(shown):
+    """What the phone needs of view(): the latest finished and refused tasks, how many older ones stay here, and what
+    this version understands: the app offers nothing more."""
+    for p in shown["projects"]:
+        p["older"] = {name: max(0, len(p[name]) - PUBLISHED) for name in ("done", "refused")}
+        for name in p["older"]:
+            del p[name][PUBLISHED:]
+        for x in (x for name in ("mine", "theirs", "done", "refused") for x in p[name]):
+            x.pop("first", None)
+    return shown | {"can": ["edit"]}
 
 
 def said_on(text, day, time, quote):
@@ -276,7 +320,7 @@ def apply(board, change, text, today, acts=(), until=None):
 
     where = {x["id"]: (p, name, x) for p in board["projects"] for name in (*LISTS, "done", "refused") for x in p.get(name, []) if "id" in x}
     open_now = {x.get("id") for p in view(board, acts)["projects"] for name in ("mine", "theirs") for x in p[name]}
-    back = {id(x): reopened(a) if a["to"] == "open" else "" for a, entries in about(board, by_time([a for a in acts if a["set"] == "state"])) for x in entries}
+    back = {id(x): reopened(a) if a["to"] == "open" else "" for a, entries in about(board, by_time(acts)) if a["set"] == "state" for x in entries}
     for c in change["closed"]:
         p, name, x = where.get(c["id"], (None, None, None))
         if name not in ("mine", "theirs") and c["id"] not in open_now:
@@ -299,7 +343,7 @@ def apply(board, change, text, today, acts=(), until=None):
             again = any(x[field].casefold() == y[field].casefold() for y in p[name])
         else:
             shown = next(q for q in view(board, acts)["projects"] if q["id"] == p["id"])
-            alike = lambda y: key(y["what"]) == key(x["what"]) and ("from" in y) == ("from" in x)
+            alike = lambda y: key(x["what"]) in (key(y["what"]), key(y.get("was", y["what"]))) and ("from" in y) == ("from" in x)
 
             def decided(y, how):
                 if "id" in y:
@@ -327,13 +371,30 @@ def apply(board, change, text, today, acts=(), until=None):
                 refused.append(f"source {q['date']} {q['time']}")
         return out
 
+    for c in change.get("changed", []):
+        p, name, x = where.get(c["id"], (None, None, None))
+        if c["id"] not in open_now or not any(x is y for y in p[name]):  # unknown, closed above, or by the person
+            refused.append(f"change {c['id']!r}")
+            continue
+        new = extra(c)
+        if new.get("source") and x.get("source") and not later(new, "T".join(x["source"][k] for k in ("date", "time"))):
+            refused.append(f"change {c['id']!r}, said before")  # a part received late
+        elif new.keys() - {"source"}:  # never its words: the acts of the person find it by them
+            x.setdefault("first", {k: x[k] for k in ("due", "due_on", "source") if k in x})  # should the new date be erased
+            for k in ("due", "due_on"):  # never an old day next to new words
+                x.pop(k, None)
+            x.update(new)
+        else:
+            refused.append(f"change {c['id']!r}, no date")
     for t in change["todo"]:
         if p := target(t, t["since"]):
             add(p, "mine", {"what": t["what"].strip(), "since": t["since"], **extra(t)}, "what")
     for t in change["awaited"]:
         if p := target(t, t["since"]):
-            add(p, "theirs", {"from": t["who"].strip() or "?", "what": t["what"].strip(), "since": t["since"], **extra(t)}, "what")
-            people(p, [t["who"].strip()])
+            who = t["who"].strip() or "?"
+            named = t.get("named", True) and who != "?"
+            add(p, "theirs", {"from": who, **({} if named else {"role": True}), "what": t["what"].strip(), "since": t["since"], **extra(t)}, "what")
+            people(p, [who] if named else [])
     for d in change["decisions"]:
         if p := target(d, d["date"]):
             add(p, "decisions", {"date": d["date"], "text": d["text"].strip(), **({"lean": True} if d["lean"] else {}), **extra(d)}, "text")
@@ -381,7 +442,7 @@ def apply(board, change, text, today, acts=(), until=None):
 def digest(board):
     """What Claude needs to know of the dashboard, as given by view(): all that is open, and the recent past."""
     out = []
-    bare = lambda entries: [{k: v for k, v in x.items() if k != "source"} for x in entries]  # the quotes are for the app
+    bare = lambda entries: [{k: v for k, v in x.items() if k not in ("source", "first", "was", "role")} for x in entries]  # for the app
     for p in board["projects"]:
         out.append({k: p.get(k) for k in ("id", "name", "state", "health", "blocker", "people")} | {
             "todo": bare(p["mine"]), "awaited": bare(p["theirs"]),
@@ -436,9 +497,11 @@ def valid_act(file):
     datetime.now().astimezone() - a["at"]  # the year 1 cannot be compared
     text = lambda *keys: all(isinstance(a[k], str) and a[k].strip() and len(a[k]) <= 300 for k in keys)
     q = a.get("source")
+    on_task = lambda: text("project", "text") and (a["entry"] is None or text("entry")) and (
+        a["source"] is None or is_day(q["date"]) and re.fullmatch(HOUR, q["time"]))
     ok = file.name == f"act-{a['id']}.json" and re.fullmatch(r"[A-Za-z0-9_-]{4,40}", a["id"]) and text("set") and (
-        text("project", "text") and a["to"] in ("done", "refused", "open") and (a["entry"] is None or text("entry")) and (a.get("seen") is None or text("seen"))
-        and (a["source"] is None or is_day(q["date"]) and re.fullmatch(HOUR, q["time"])) if a["set"] == "state"
+        on_task() and a["to"] in ("done", "refused", "open") and (a.get("seen") is None or text("seen")) if a["set"] == "state"
+        else on_task() and {"what", "due_on"} & a.keys() and ("what" not in a or text("what")) and (a.get("due_on") is None or is_day(a["due_on"])) if a["set"] == "edit"
         else text("from") and (a["to"] is None or text("to")) if a["set"] == "name" else True)
     if not ok:
         raise ValueError("not an act")
@@ -469,7 +532,7 @@ def take_acts(home, folder, board, erased, places):
             a["at"] = (now + timedelta(microseconds=i + 1)).astimezone(a["at"].tzinfo)
         a["at"] = a["at"].isoformat()
     if new:
-        new = forget(acts + remember(board, new), board, erased, places)[len(acts):]  # with the names corrected before
+        new = forget(remember(board, acts + new), board, erased, places, len(acts))  # with what was corrected before
         write_acts(home, new, "a")
         print(f"{len(new)} answers from the app", flush=True)
     for f in files:  # last: after a crash they are read again, and already known
@@ -477,39 +540,81 @@ def take_acts(home, folder, board, erased, places):
     return acts + new
 
 
-def forget(acts, board, erased, places):
+def strings(x):
+    """Every text in a JSON value."""
+    if isinstance(x, str):
+        yield x
+    elif isinstance(x, (dict, list)):
+        for y in [*x, *x.values()] if isinstance(x, dict) else x:
+            yield from strings(y)
+
+
+def forget(acts, board, erased, places, start=0):
     """Nothing said in an erased recording stays in the acts. A task still on the board, or said in another
     recording, is kept, and a name still written somewhere; in doubt, the act loses its words and keeps its id,
-    for the app that waits for it. erased: names of the parts. places: folder of the transcripts."""
+    for the app that waits for it. erased: names of the parts. places: folder of the transcripts.
+    Returns the acts from `start` on: those before were judged when they came."""
     if not erased:
-        return acts
+        return acts[start:]
     spans = []
     for name in erased:
         m = re.match(r"(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d) (\d+)$", Path(name).stem)
-        start = datetime.strptime(m[1], "%Y-%m-%d_%H-%M-%S") + (int(m[2]) - 1) * PART if m else datetime.min
-        spans.append((start, start + PART + timedelta(minutes=1) if m else datetime.max))  # an end can be late
-    states = [a for a in acts if a["set"] != "name"]
+        begin = datetime.strptime(m[1], "%Y-%m-%d_%H-%M-%S") + (int(m[2]) - 1) * PART if m else datetime.min
+        spans.append((begin, begin + PART + timedelta(minutes=1) if m else datetime.max))  # an end can be late
+
+    def elsewhere(q):
+        """Was it said, without a doubt, outside of the erased parts?"""
+        try:
+            at = datetime.fromisoformat(f"{q['date']}T{q['time']}")
+            return not any(lo <= at < hi for lo, hi in spans)
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    def texts():
+        """The board, then the transcripts that are left: a year of them takes a minute to read."""
+        yield words(json.dumps(board, ensure_ascii=False))
+        gone = {f"{Path(n).stem}.json" for n in erased}
+        for f in places.glob("*.json"):
+            if f.name not in gone:
+                yield words(" 0 ".join(strings(recall(f, ""))))  # 0: a name does not go over two texts
+    unread, seen = texts(), []
+
+    def written(name):
+        """Is it still somewhere? Reads no further than needed."""
+        w = words(name)
+        if any(w in t for t in seen):
+            return True
+        for t in unread:
+            seen.append(t)
+            if w in t:
+                return True
+        return False
     acts = remember(board, acts)  # the task as it is on this board, not as it was once the erased part was read
-    kept = {a["id"] for a, entries in about(board, [a for a in states if a["set"] == "state"]) if entries}
-    for a in states:
-        if a["id"] not in kept and isinstance(q := a.get("source"), dict):
-            try:
-                at = datetime.fromisoformat(f"{q['date']}T{q['time']}")
-                if not any(lo <= at < hi for lo, hi in spans):
-                    kept.add(a["id"])
-            except (KeyError, ValueError):
-                pass
-    left = words(json.dumps(board, ensure_ascii=False)) + "".join(words(json.dumps(recall(f, ""), ensure_ascii=False)) for f in places.glob("*.json") if f.name not in {f"{Path(n).stem}.json" for n in erased})
+    kept = {a["id"] for a, entries in about(board, acts) if entries}
     typed = set()  # the names the person gave to a name still written somewhere: they can be corrected too
-    for a in by_time([a for a in acts if a["set"] == "name"]):
-        if words(a["from"]) in left or words(a["from"]) in typed:
-            kept.add(a["id"])
-            typed.add(words(a["to"] or a["from"]))
-    acts = [a | {"task": a["task"] | {"from": "?"}} if "from" in a.get("task", {}) and words(a["task"]["from"]) not in left else a for a in acts]
-    projects = {p["id"] for p in board["projects"]}
-    # The id of a project is made of words too. Without it, the act goes by the words of its task.
-    out = [a | {"project": a["project"] if a["project"] in projects else "?"} if a["set"] == "state" else a for a in acts]
-    return [a if a["id"] in kept else {"id": a["id"], "at": a["at"], "set": "erased"} for a in out]
+    if any(a["set"] == "name" for a in acts[start:]):
+        for a in by_time([a for a in acts if a["set"] == "name"]):
+            if words(a["from"]) in typed or written(a["from"]):
+                kept.add(a["id"])
+                typed.add(words(a["to"] or a["from"]))
+    projects, out = {p["id"] for p in board["projects"]}, []
+    for a in acts[start:]:
+        task = a.get("task", {})
+        if a["id"] not in kept and a["set"] != "name":
+            first = as_first(task).get("source") if "first" in task else a.get("source")
+            if elsewhere(first):
+                kept.add(a["id"])
+                if "first" in task and not elsewhere(task.get("source")):  # only its new date was said there
+                    a = a | {"source": {k: first[k] for k in ("date", "time")}, "task": as_first(task)}
+        if a["id"] not in kept:
+            out.append({"id": a["id"], "at": a["at"], "set": "erased"})
+            continue
+        if "from" in task and not written(task["from"]):
+            a = a | {"task": a["task"] | {"from": "?"}}
+        if a["set"] in ("state", "edit") and a["project"] not in projects:
+            a = a | {"project": "?"}  # the id of a project is made of words too. Without it, the act goes by the words of its task
+        out.append(a)
+    return out
 
 
 def undo_erased(home, board, seen, erased):
@@ -640,8 +745,8 @@ def main():
 
     def publish():
         """Compared with what is there: a run cut before this is made good by the next one."""
-        shown = view(board, acts)
-        if recall(public, None) != shown:
+        shown = to_publish(view(board, acts))
+        if public.parent.is_dir() and recall(public, None) != shown:  # no folder: installed before the other services
             save(public, shown)
 
     erased, erased_file = set(), DATA / "erased" / f"{args.owner}.txt"  # written by the transcriber
@@ -655,8 +760,7 @@ def main():
             print("Erased recordings taken out of the dashboard", flush=True)
 
     acts = read_acts(home)
-    if board_file.exists() or acts:
-        publish()
+    publish()  # even empty: the app then knows that something fills it
 
     now = datetime.now().timestamp()
     files = [f for f in (DATA / "transcripts" / args.owner).glob("*.json") if f.name not in seen and now - f.stat().st_mtime > 5]
@@ -752,7 +856,7 @@ def main():
         save(context, {"end": last.isoformat(), "text": text[-4000:]})
         # Counts only: the journal of the machine must not hold what was said.
         print(f"{len(batch)} transcripts, {size} characters: "
-              + ", ".join(f"{len(change[k])} {k}" for k in ("discussions", "projects", "todo", "awaited", "closed", "decisions"))
+              + ", ".join(f"{len(change.get(k, []))} {k}" for k in ("discussions", "projects", "todo", "awaited", "changed", "closed", "decisions"))
               + f", {len(refused)} refused, {answer.get('duration_ms', 0) // 1000} s, "
               + f"API price ${answer.get('total_cost_usd', 0):.2f}", flush=True)
         if refused and os.environ.get("DASHBOARD_DEBUG"):

@@ -35,7 +35,7 @@ export function parsePairing(text) {
 // What the PC answered to a GET of the upload folder (null: no answer at all). It has nothing to show
 // there: 404 means the login is accepted.
 export function pcState(status) {
-  if (status === 404 || status === 200) return { ok: true, text: 'PC joignable. Tout est prêt.' };
+  if (status === 404 || status === 200) return { ok: true, text: 'PC joignable.' };
   if (status === 401 || status === 403) return { error: true, text: 'Le PC répond, mais refuse ce code. Scanne le nouveau QR affiché par le PC.' };
   if (status === null) return { error: true, text: 'PC injoignable. Vérifie que le PC est allumé et que Tailscale est activé sur ce téléphone.' };
   return { error: true, text: `Le PC répond, mais avec une erreur (${status}).` };
@@ -133,7 +133,7 @@ export const capital = (t) => t && t[0].toUpperCase() + t.slice(1);
 export function daysTo(iso, now = new Date()) {
   const [, y, m, d] = (/^(\d{4})-(\d\d)-(\d\d)$/.exec(iso) ?? []).map(Number);
   const at = new Date(Date.UTC(y, m - 1, d));
-  if (at.getUTCDate() !== d) return null;
+  if (at.getUTCDate() !== d || at.getUTCMonth() !== m - 1) return null;
   return Math.round((at - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5);
 }
 
@@ -153,6 +153,25 @@ export function dueShort({ due, due_on }, now = new Date()) {
   const [y, m, d] = due_on.split('-').map(Number);
   const text = days < 0 ? `${-days} j de retard` : ['aujourd’hui', 'demain'][days] ?? (days < 7 ? small(DAYS[new Date(y, m - 1, d).getDay()]) : shortDate(due_on));
   return { text, late: days < 0, spoken: small(dueLabel(due_on, now)) };
+}
+
+// The due dates offered when a task is corrected: [[iso, "Demain"]], a week from today.
+export function dueChoices(now = new Date()) {
+  return [0, 1, 2, 3, 4, 5, 6].map((n) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + n);
+    return [isoDay(d), ['Aujourd’hui', 'Demain'][n] ?? DAYS[d.getDay()]];
+  });
+}
+const isoDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+// "12/01" (or 12-1, 12.01.27) -> the next 12 January, "2027-01-12". Null when it is not a date.
+export function typedDay(text, now = new Date()) {
+  const [, d, m, y] = /^\s*(\d{1,2})[\s/.-]+(\d{1,2})(?:[\s/.-]+(\d{4}|\d\d))?\s*$/.exec(text) ?? [];
+  if (!d) return null;
+  const day = (year) => { const iso = `${year}-${pad(m)}-${pad(d)}`; return daysTo(iso, now) === null ? null : iso; };
+  if (y) return day(y.length === 2 ? `20${y}` : y);
+  const next = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => day(now.getFullYear() + n)).find((iso) => iso && daysTo(iso, now) >= 0); // 29/02 can be far
+  return next ?? null;
 }
 
 // When it was said. Always with the verb, never mistaken for a due date: "dit à 09:12" (today), "dit hier, 17:45", "dit le 18 déc.".
@@ -182,10 +201,13 @@ export function agenda(projects, shown, now = new Date()) {
 
 // --- "Du nouveau": what the board holds that it did not when the person last said "Tout est vu".
 // Compared by text, like the ticks: ids come late in older boards, and start again after an erasure.
-const entry = (p, x, kind, text, at = '') => ({ p, x, kind, text, mark: `${p.id}|${kind.split(' ')[0]}|${text}${at}` });
+// By the AI's words: a task the person corrected is not new.
+const entry = (p, x, kind, text, at = '', list = kind.split(' ')[0]) => ({ p, x, kind, text, list: `${p.id}|${list}`, mark: `${p.id}|${list}|${x.was ?? text}${at}` });
+// Who an awaited item is expected from. "?": the PC could not tell.
+export const awaitedFrom = ({ from }) => (from === '?' ? 'On ne sait pas qui' : from);
 const entries = (p) => [
   ...p.mine.map((x) => entry(p, x, 'À faire', x.what)),
-  ...p.theirs.map((x) => entry(p, x, `Attendu ${/^[aeiouhàâéèêëîïôù]/i.test(x.from) ? 'd’' : 'de '}${x.from}`, x.what)),
+  ...p.theirs.map((x) => entry(p, x, x.from === '?' ? awaitedFrom(x) : `Attendu ${/^[aeiouhàâéèêëîïôù]/i.test(x.from) ? 'd’' : 'de '}${x.from}`, x.what, '', 'Attendu')),
   ...p.decisions.map((x) => entry(p, x, x.lean ? 'Pas encore tranché' : 'Décision', x.text)),
   ...(p.done ?? []).filter((x) => x.by === 'ai').map((x) => entry(p, x, 'Fini d’après ce qui a été dit', x.what, x.at)),
   ...(p.refused ?? []).filter((x) => x.by === 'ai').map((x) => entry(p, x, 'Enlevé, remplacé par autre chose', x.what, x.at)),
@@ -196,6 +218,9 @@ export const openMark = (p, x) => entry(p, x, x.from ? 'Attendu' : 'À faire', x
 export const snapshot = (board) => ({
   entries: board.projects.flatMap(entries).map(({ mark }) => mark),
   blocked: board.projects.filter((p) => p.health === 'off').map((p) => p.id),
+  // The PC only sends the latest finished tasks: an older one that comes back at the end of its list is not news.
+  from: Object.fromEntries(board.projects.flatMap((p) => [['done', 'Fini'], ['refused', 'Enlevé,']]
+    .filter(([l]) => p.older?.[l] && p[l].length).map(([l, name]) => [`${p.id}|${name}`, p[l].at(-1).at ?? '']))),
 });
 
 // [{ p, x, kind, text, mark }], blocked projects first. Nothing without a snapshot: at the first launch all would be new.
@@ -204,7 +229,7 @@ export function news(board, seen) {
   const old = new Set(seen.entries), blocked = new Set(seen.blocked);
   return [
     ...board.projects.filter((p) => p.health === 'off' && !blocked.has(p.id)).map((p) => entry(p, {}, 'Bloqué', p.blocker || p.state)),
-    ...board.projects.flatMap(entries).filter(({ mark }) => !old.has(mark)),
+    ...board.projects.flatMap(entries).filter(({ mark, list, x }) => !old.has(mark) && !(x.at < seen.from?.[list])),
   ];
 }
 
@@ -237,7 +262,8 @@ export function timeline(projects) {
   return [...days];
 }
 
-// Everyone named in the projects, most frequent first. "odile" and "Odile" are one person.
+// Everyone named in the projects, most frequent first. "odile" and "Odile" are one person. "?" and a role
+// ("Fournisseur de pneus") are nobody.
 export function peopleOf(projects) {
   const people = new Map();
   const get = (name) => {
@@ -246,8 +272,8 @@ export function peopleOf(projects) {
   };
   for (const p of projects) {
     const link = (name) => { const x = get(name); if (!x.projects.includes(p)) x.projects.push(p); return x; };
-    p.people.forEach(link);
-    p.theirs.forEach((t) => link(t.from).awaited.push({ t, p }));
+    p.people.filter((n) => n !== '?').forEach(link);
+    p.theirs.filter((t) => !t.role && t.from !== '?').forEach((t) => link(t.from).awaited.push({ t, p }));
   }
   for (const [, eps] of timeline(projects)) {
     for (const x of eps) new Set(x.e.people.map(get)).forEach((q) => { q.episodes.push(x); if (!q.projects.includes(x.p)) q.projects.push(x.p); });
