@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Alert, AppState, Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import {
@@ -14,7 +14,8 @@ import {
 import { clockMoved, cutAt, decide, hhmm, nearlyFull, resumedText } from './recording';
 import { firstText, follows, onSent } from './firstday';
 import Dashboard, { useDashboard } from './Dashboard';
-import { ask } from './Days';
+import { daysOf, stillRecent } from './kept';
+import { ask, forgetDays } from './Days';
 import Guide from './Guide';
 import Ai from './Ai';
 import Profile from './Profile';
@@ -40,6 +41,27 @@ const WARNED = new File(Paths.document, 'warned.txt');
 
 // Once per phone: Android was asked to show its reminder while recording.
 const NOTIFIED = new File(Paths.document, 'notification-asked.txt');
+
+// The parts that can still be erased, kept for the next launch. Never prevents a part from being queued.
+const recentFile = (p) => new File(accountDir(p), 'recent.json');
+const mine = () => recent.current.filter((x) => x.account === accountKey(pairingRef.current));
+const keepRecent = () => {
+  if (!pairingRef.current) return;
+  try { recentFile(pairingRef.current).writeSync(JSON.stringify(mine().map(({ name, startMs, endMs }) => ({ name, startMs, endMs })))); } catch { /* phone full: in memory only */ }
+};
+const readRecent = (p) => {
+  let list = null;
+  try { const f = recentFile(p); if (f.exists) list = JSON.parse(f.textSync()); } catch { /* unreadable: as if empty */ }
+  const known = new Set(recent.current.map((x) => x.name));
+  recent.current = [...stillRecent(list, Date.now()).filter((x) => !known.has(x.name)).map((x) => ({ ...x, queue: queueDir(p), account: accountId(p) })), ...recent.current];
+};
+
+// "Effacé." is only said once the PC has accepted it.
+const ERASED_HERE = 'Effacé ici. Sur le PC dès qu’il répond.';
+const sayErased = () => {
+  const waits = pairingRef.current && eraseDir(pairingRef.current).list().length > 0;
+  setNotice(`${waits ? ERASED_HERE : 'Effacé.'}${rec.current && !rec.current.since ? ' L’enregistrement continue.' : ''}`);
+};
 
 const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 
@@ -150,6 +172,7 @@ export default function App() {
           if (r.status === 201 || r.status === 204) f.delete();
         } catch { break; } // PC unreachable: at the next try
       }
+      if (shown.notice?.startsWith(ERASED_HERE) && accountKey(pairingRef.current) === accountKey(p)) sayErased(); // else a newer notice
       const r = await sendAll(names, async (name) => (await new File(queue, name).upload(uploadUrl(p.url, name), {
         httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'audio/mp4',
         // iOS delays 'background' transfers started while the screen is locked (Wi-Fi, charger…). While
@@ -173,7 +196,6 @@ export default function App() {
   // When the current part began, and now.
   const partNow = () => ({ startMs: rec.current.startMs + (rec.current.part - 1) * PART_S * 1000, endMs: Date.now() });
   const justStarted = () => Math.abs(Date.now() - partStartedMs.current) < 3000; // abs: the clock may be set back
-  const mine = () => recent.current.filter((x) => x.account === accountKey(pairingRef.current));
 
   // Puts the finished part in the queue. Once moved it is not there any more: never saved twice.
   const savePart = async (endMs = Date.now()) => {
@@ -181,7 +203,8 @@ export default function App() {
     try {
       const f = runningFile(name);
       if (!f.exists || !f.size) return;
-      recent.current = [...recent.current, { startMs: partNow().startMs, endMs, name, queue: r.queue, account: r.account }].slice(-10);
+      recent.current = [...stillRecent(recent.current, Date.now()), { startMs: partNow().startMs, endMs, name, queue: r.queue, account: r.account }];
+      keepRecent();
       await f.move(new File(r.queue, name));
     } catch { /* stays there: recovered at the next launch */ }
   };
@@ -272,7 +295,7 @@ export default function App() {
   // Erases what was just recorded, here and on the PC, and goes on recording if it was.
   const eraseRecent = () => serial(async () => {
     const recording = rec.current && !rec.current.since;
-    const { names } = partsToErase(mine(), Date.now());
+    const { names } = partsToErase(mine(), Date.now()), erased = mine().filter((x) => names.includes(x.name)); // of this account only
     if (recording) {
       endExpected.current = false;
       try { await theRecorder().stop(); } catch { /* already stopped */ }
@@ -280,8 +303,10 @@ export default function App() {
       if (f.exists) f.delete();
       rec.current = { since: Date.now() };
     }
-    recent.current.filter((x) => names.includes(x.name)).flatMap((x) => [new File(x.queue, x.name), runningFile(x.name)]).forEach((f) => f.exists && f.delete());
-    recent.current = recent.current.filter((x) => !names.includes(x.name));
+    erased.flatMap((x) => [new File(x.queue, x.name), runningFile(x.name)]).forEach((f) => f.exists && f.delete());
+    recent.current = recent.current.filter((x) => !erased.includes(x));
+    keepRecent();
+    if (names.length && pairingRef.current) forgetDays(pairingRef.current, daysOf(erased));
     // Even for a part not sent yet: its upload may be under way.
     if (names.length && pairingRef.current) new File(eraseDir(pairingRef.current), `erase-${Date.now()}.json`).writeSync(JSON.stringify({ names }));
     show({ sent: shown.sent.filter((n) => !names.includes(n)) });
@@ -290,7 +315,7 @@ export default function App() {
     else if (names.includes(first?.part)) keepFirst(pairingRef.current, { ...first, state: 'unknown', part: shown.sent[0] ?? first.since });
     if (recording) try { await startRecording(); } catch { /* interrupted: at the next check */ }
     refresh();
-    setNotice(rec.current && !rec.current.since ? 'Effacé. L’enregistrement continue.' : 'Effacé.');
+    sayErased();
     upload();
   }).catch((e) => { rec.current = null; refresh(); setNotice(`Erreur : ${e?.message ?? e}`); });
 
@@ -384,6 +409,7 @@ export default function App() {
       if (!pairingRef.current) { setGuide(!rec.current); refresh(); return; }
       dropSharedCopies();
       adopt(pairingRef.current);
+      readRecent(pairingRef.current);
       const awaited = readFirst(pairingRef.current);
       if (follows(awaited) || awaited?.state === 'ready') setTab('record'); // where the first text is told
       setPairing(pairingRef.current);
@@ -434,12 +460,19 @@ export default function App() {
     pairingRef.current = p;
     authRefused.current = false;
     adopt(p);
+    readRecent(p);
     setPairing(p);
-    if (!same) { show({ sent: [] }); setTrail([]); setAi(false); }
+    if (!same) { show({ sent: [], notice: null }); setTrail([]); setAi(false); }
     show({ errors: {} });
     refresh();
     upload();
   };
+
+  // The clock draws this screen again every second. Not the board, which can hold a year: only when it changes, or the date.
+  const today = new Date(now).toDateString();
+  const board = useMemo(() => tab !== 'record' && (
+    <Dashboard key={pairing ? accountId(pairing) : 'none'} tab={tab} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} onAi={() => setAi(true)} />
+  ), [tab, trail, store, pairing, today]);
 
   if (scanning) return <Scanner onPaired={onPaired} onCancel={() => setScanning(false)} />;
   if (guide) return <Guide pairing={pairing} onScan={() => setScanning(true)} onClose={() => setGuide(false)} onStart={() => { setGuide(false); setProfile(false); setTab('record'); setTrail([]); }} />;
@@ -501,9 +534,7 @@ export default function App() {
           ))}
           {sent.length > SENT_SHOWN && <Text style={s.muted}>Et d’autres avant.</Text>}
         </ScrollView>
-      ) : (
-        <Dashboard key={pairing ? accountId(pairing) : 'none'} tab={tab} trail={trail} setTrail={setTrail} store={store} pairing={pairing} onPair={() => setGuide(true)} onAi={() => setAi(true)} />
-      )}
+      ) : board}
       <View style={s.tabs}>
         <Tab name="projects" on={tab === 'projects'} onPress={go} />
         <Tab name="todo" on={tab === 'todo'} onPress={go} />

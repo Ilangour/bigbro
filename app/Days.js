@@ -4,8 +4,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, FlatList, Keyboard, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { File } from 'expo-file-system';
-import { accountDir, cacheDir, partsIn, queueDir } from './account';
-import { basicAuth, dayLabel, speakerName, spoken } from './logic';
+import { accountDir, cacheDir, eraseDir, partsIn, queueDir } from './account';
+import { accountId, basicAuth, dayLabel, speakerName, spoken } from './logic';
 import {
   answerTo, asksSomething, bestLine, daysIn, locate, markedText, momentsOf, nameOf, peopleIn, pieces, proofOf, questionFile, showsWho, wordsOf,
 } from './search';
@@ -15,9 +15,20 @@ import { C, SELECTION, T } from './theme';
 const cached = (pairing, path) => new File(cacheDir(pairing), `api-${path.replace(/[^a-z0-9-]/g, '_')}.json`);
 const readCache = (pairing, path) => { try { const f = cached(pairing, path); return f.exists ? JSON.parse(f.textSync()) : null; } catch { return null; } };
 
+// Erasures of each account. An answer asked before one, or before the PC knows of it, can hold the erased words: not kept.
+const erasures = new Map();
+const mayKeep = (pairing, before) => { try { return erasures.get(accountId(pairing)) === before && !eraseDir(pairing).list().length; } catch { return false; } };
+export function forgetDays(pairing, days) {
+  const id = accountId(pairing);
+  erasures.set(id, (erasures.get(id) ?? 0) + 1);
+  for (const path of ['days', ...days.map((d) => `day/${d}`)]) try { const f = cached(pairing, path); if (f.exists) f.delete(); } catch { /* the rest is erased all the same */ }
+}
+
 export async function ask(pairing, path, { keep = true } = {}) {
   // The address of a guest ends with their folder: /api is at the top.
   const base = pairing.url.match(/^https?:\/\/[^/]+/)[0];
+  const before = erasures.get(accountId(pairing));
+  const keeps = keep && mayKeep(pairing, before);
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 30000);
   try {
@@ -25,7 +36,7 @@ export async function ask(pairing, path, { keep = true } = {}) {
     if (!r.ok) throw new Error(r.status === 401 ? 'Identifiant refusé : relie à nouveau ton PC.' : r.status === 404 ? 'Le PC doit être mis à jour pour montrer les textes.' : `Le PC ne répond pas correctement (${r.status}).`);
     const text = await r.text();
     const d = JSON.parse(text);
-    if (keep) cached(pairing, path).writeSync(text);
+    if (keeps && mayKeep(pairing, before)) try { cached(pairing, path).writeSync(text); } catch { /* phone full: shown all the same */ }
     return d;
   } catch (e) {
     throw /PC/.test(e.message) ? e : new Error('PC injoignable. Vérifie que Tailscale est actif.');
