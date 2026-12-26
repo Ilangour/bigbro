@@ -204,12 +204,16 @@ RESTIC_REPOSITORY=/media/disk/bigbro ./backup.sh restore-test
 `restore-test` restores the transcripts and voices of the last backup in a temporary folder and compares each file with
 the one here. What was erased or written again since is counted, not an error.
 
-`infra/compose/check.sh` reports a stopped service, a stuck transcriber, failed recordings, a
-dashboard more than 2 h late, a backup older than 26 h or a full disk, and sends each new kind of problem to your phone with [ntfy](https://ntfy.sh) if
+Tailscale signs a computer out after 180 days, and the phone then no longer finds it, unless you choose "Disable key
+expiry" for this computer on its [Machines page](https://login.tailscale.com/admin/machines). `setup.sh` prints the day.
+
+`infra/compose/check.sh` reports a stopped service, a stuck transcriber, refused uploads, failed recordings, a
+dashboard more than 2 h late, a backup older than 26 h, less than 10 GB free, or Tailscale signed out or about to be
+(14 days before), and sends each new kind of problem to your phone with [ntfy](https://ntfy.sh) if
 `secrets/ntfy-url` holds a private topic (see the top of the script). The Ansible install runs
 it every 15 minutes, and the backup every night when `bigbro_backup_repository` is set.
 
-A recording that stops the transcriber three times in a row, or cannot be decoded, goes to `data/failed/<user>/`
+A recording that stops the transcriber three times (power cuts do not count), or cannot be decoded, goes to `data/failed/<user>/`
 with the reason next to it, and the others go on. To try it again, move it back to the inbox.
 
 To measure a change to the search, on an invented corpus: see the top of `rag/test_search.py`.
@@ -226,7 +230,7 @@ docker run --rm -v "$PWD/transcriber":/t -w /t --entrypoint python compose-trans
 docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.py
 (cd dashboard && python3 test_dashboard.py && python3 test_answer.py)
 webdav/test_accounts.sh          # one login never acts in the folder of another: the real Apache, invented accounts
-infra/compose/test_backup.sh     # the real restic, on invented data, in about a minute
+infra/compose/test_backup.sh     # the real restic, on invented data, in about two minutes
 infra/compose/test_check.sh
 infra/compose/test_setup.sh
 (cd app && node --test)
