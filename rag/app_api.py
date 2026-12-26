@@ -1,9 +1,10 @@
 """What the phone app reads: days, the text of a day, search. Plain HTTP + JSON on a port that is not
 published: only Apache (webdav/httpd.conf) reaches it, after checking the login, and says who it is in
 X-BigBro-User. Each user only gets their own transcripts."""
+import json
 import re
 import unicodedata
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from starlette.applications import Starlette
@@ -28,16 +29,137 @@ def endpoint(answer):
         def run():
             rag.owner.set(owner_of(user))
             return answer(request)
-        result = await run_in_threadpool(run)
+        try:
+            result = await run_in_threadpool(run)
+        except rag.ToolError:  # the search model is still loading (rag.embed)
+            return JSONResponse({"error": "not ready"}, 503)
         if result is None:
             return JSONResponse({"error": "bad request"}, 400)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     return handle
 
 
+# --- What a day holds, and what is missing ------------------------------------------------
+
+PART_S = 900        # SPLIT_S in transcriber.py: where a part nobody has read is placed
+GAP_S = 5 * 60      # nothing recorded for less than this is not told
+DRIFT_S = 10 * 60   # between two parts that follow each other: a late upload shifts their dates, it is no gap
+UNHEARD_S = 10      # speech that was heard but not written, from this long in a row
+
+
+def part_of(stem):
+    """"2026-12-22_08-02-00 3" -> ("2026-12-22_08-02-00", 3); a recording in one piece is its part 1."""
+    recording, _, n = stem.partition(" ")
+    return recording, int(n) if n.isdecimal() else 1
+
+
+def cover(rows):
+    """What is known of each day. rows: (recording, part, start, seconds, state), state voice, quiet, or the
+    status of a part that was not read, whose start is None. Paris time.
+    Returns {"2026-12-22": [["08:02", "09:21", "voice"], ...]}, in order, without overlap; "off": nothing
+    recorded between two of them."""
+    by_day, ends, midnight = {}, {}, lambda t: datetime.combine(t.date(), time())
+    for recording, n, start, seconds, state in sorted(rows, key=lambda r: r[:2]):
+        if start is None:
+            try:
+                start = datetime.strptime(recording, "%Y-%m-%d_%H-%M-%S") + timedelta(seconds=(n - 1) * PART_S)
+            except (ValueError, OverflowError):  # undated
+                continue
+            start = max(start, ends.get(recording, start))  # the parts before it may be dated later: it still follows them
+            seconds = PART_S
+        end = ends[recording] = start + timedelta(seconds=seconds or 0)
+        while start < end:
+            stop = min(end, midnight(start) + timedelta(days=1))
+            by_day.setdefault(midnight(start), []).append((start, stop, state, recording, n))
+            start = stop
+    out = {}
+    for day, parts in by_day.items():
+        spans, before = [], None
+        for a, b, state, recording, n in sorted(parts):
+            if spans:
+                gap = (a - spans[-1][1]).total_seconds()
+                if gap >= (DRIFT_S if before == (recording, n - 1) else GAP_S):
+                    spans.append([spans[-1][1], a, "off"])
+                else:
+                    a = spans[-1][1]
+            before = (recording, n)
+            if spans and spans[-1][2] == state:
+                spans[-1][1] = max(b, spans[-1][1])
+            elif b > a:
+                spans.append([a, b, state])
+        shown, at = [], 0  # in whole minutes, one at least
+        for a, b, state in spans:
+            first = max(int((a - day).total_seconds() // 60), at)
+            at = min(max(round((b - day).total_seconds() / 60), first + 1), 1440)
+            if first < at:
+                shown.append([f"{first // 60:02}:{first % 60:02}", f"{at // 60:02}:{at % 60:02}", state])
+        out[f"{day:%Y-%m-%d}"] = shown
+    return out
+
+
+def recorded(rows):
+    """Seconds recorded on each day, read parts only."""
+    total = {}
+    for _, _, start, seconds, _ in rows:
+        while start is not None and seconds:
+            left = (datetime.combine(start.date(), time()) + timedelta(days=1) - start).total_seconds()
+            day = f"{start:%Y-%m-%d}"
+            total[day] = total.get(day, 0) + min(seconds, left)
+            start, seconds = start + timedelta(seconds=left), max(0, seconds - left)
+    return {day: round(s) for day, s in total.items()}
+
+
+def known_parts(problems):
+    """The parts of the current owner, as cover() takes them, without those erased from the phone.
+    problems: rag.scan_uploads()."""
+    who = rag.owner.get()
+    try:
+        names = (rag.TRANSCRIPTS.parent / "erased" / f"{who}.txt").read_text(errors="replace").splitlines()
+    except OSError:
+        names = []
+    erased = {part_of(name.rpartition(".")[0]) for name in names}
+    with rag.db() as conn:
+        read = conn.execute(
+            "SELECT name, started_at::timestamp, audio_seconds, name IN (SELECT file FROM segments WHERE owner = %(who)s) "
+            "FROM files WHERE split_part(name, '/', 1) = %(who)s", {"who": who}).fetchall()
+    rows = [(*part_of(name.rpartition("/")[2].removesuffix(".json")), start, seconds, "voice" if spoke else "quiet")
+            for name, start, seconds, spoke in read]
+    # Transcribed, not indexed yet: neither in the database nor a problem.
+    done = {f"{p.parent.name}/{p.name}" for p in (rag.TRANSCRIPTS / who).glob("*.json")} - {name for name, *_ in read}
+    rows += [(*part_of(name.rpartition("/")[2].removesuffix(".json")), None, None, "waiting") for name in done]
+    rows += [(p["recording"], int(n), None, None, status) for p in problems for n, status in p["problems"].items()]
+    return [row for row in rows if row[:2] not in erased]
+
+
 def days(_):
+    """silent_days: recorded, but without a word, or not read yet. Apart from "days", where the first
+    versions of the app would show them as "1 min"."""
     d = rag.days()
-    return {"me": rag.owner.get(), "days": d["days"][::-1], "upload_problems": d["upload_problems"]}
+    rows = known_parts(d["upload_problems"])
+    covers, seconds = cover(rows), recorded(rows)
+    about = lambda day: {"recorded_seconds": seconds.get(day, 0), "cover": covers.get(day, [])}
+    spoken = {x["day"] for x in d["days"]}
+    return {"me": rag.owner.get(), "days": [x | about(x["day"]) for x in d["days"][::-1]],
+            "silent_days": [{"day": day, "speech_seconds": 0} | about(day) for day in sorted(covers.keys() - spoken, reverse=True)],
+            "upload_problems": d["upload_problems"]}
+
+
+def unheard(rows, day):
+    """[["10:44:12", 29], ...]: speech heard but not written on that day, from the transcripts. Those made
+    before it was noted say nothing."""
+    files, out = {part_of(p.stem): p for p in (rag.TRANSCRIPTS / rag.owner.get()).glob("*.json")}, []
+    for recording, n, start, seconds, _ in rows:
+        path = files.get((recording, n))
+        if start is None or not path or not f"{start:%Y-%m-%d}" <= day <= f"{start + timedelta(seconds=seconds or 0):%Y-%m-%d}":
+            continue
+        try:
+            for a, b in json.loads(path.read_text()).get("unheard") or []:
+                at = start + timedelta(seconds=a)
+                if b - a >= UNHEARD_S and f"{at:%Y-%m-%d}" == day:
+                    out.append([f"{at:%H:%M:%S}", round(b - a)])
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):  # gone, cut, or not as expected
+            continue
+    return sorted(out)
 
 
 def turns(rows):
@@ -63,7 +185,9 @@ def day(request):
             "SELECT to_char(start_at, 'HH24:MI:SS'), speaker, text FROM segments "
             "WHERE owner = %s AND start_at >= %s::timestamptz AND start_at < %s::timestamptz ORDER BY start_at, id",
             (rag.owner.get(), start, end)).fetchall()
-    return {"me": rag.owner.get(), "date": wanted[:10], "turns": turns(rows)}
+    parts, name = known_parts(rag.scan_uploads(rag.owner.get())), f"{start:%Y-%m-%d}"
+    return {"me": rag.owner.get(), "date": wanted[:10], "turns": turns(rows), "cover": cover(parts).get(name, []),
+            "recorded_seconds": recorded(parts).get(name, 0), "unheard": unheard(parts, name)}
 
 
 # --- The period named in a search: "le devis de la semaine dernière" ------------------------
@@ -103,6 +227,23 @@ NOT_BEFORE = re.compile(r"(?:\b(?:jusqu'(?:a|au|en)|avant|apres|pour|d'ici|a|au|
 PLACE = re.compile(r"\b(?:rue|avenue|av\.?|boulevard|bd|bld|place|square|quai|allees?|impasse|chemin|route|pont|"
                    r"esplanade|faubourg|rond[- ]point|cite|residence|station|metro|arret|ecole|college|lycee|stade|salle|semaine)[ ](?:du[ ])?$")
 HABIT = re.compile(r"\b(?:les?|du|un|ce|par|tous les)[ ]$")
+# "le plombier vient vendredi", "ce que je dois rendre cette semaine", "on mange toujours chez elle dimanche": something
+# to come or a habit, said on another day. Not for "hier" or "lundi dernier", which can only be when it was said.
+TO_DO = "faire|rendre|payer|envoyer|livrer|signer|appeler|rappeler|finir|terminer|preparer|acheter|donner|commander|remettre|" \
+        "deposer|relancer|verifier|prendre|recuperer|regler|venir|aller|partir|passer|voir|emmener|chercher"
+TO_COME = re.compile(rf"""\b(?: (?!(?:camera|opera|vera|samira|shakira|elvira|perez|environ)s?\b)
+        (?:\w*(?:er|ir|ettr|aitr|endr|audr|oindr|eindr|ondr|ourr|verr|evr|ivr)|s?aur)(?:ai|as|a|ons|ez|ont|ais|ait|aient|ions|iez)
+      | vien[ts]|viennent|venons|venez|revien[ts]|reviennent|par[ts]|partent|partons|partez|vais|vas|va|vont|allons|allez
+      | doi[ts]|doivent|devons|devez|faut|peu[xt]|peuvent|pouvons|pouvez|reprend|reprends|reprennent|prends?|prennent|fais|faisons
+      | arrivent|passent|commencent|ferment|rentrent|mangent|livrent
+      | quand[ ](?:est|sont)(?!-)|a[ ]quelle[ ]heure[ ](?:est|sont)[ ](?:le|la|les|l'|mon|ma|mes|notre)
+      | prevue?s?|censee?s?|a[ ]venir|qui[ ]vient|bientot|d'habitude|en[ ]general|toujours|souvent|regulierement
+      | (?:ai|as|a|avons|avez|ont)(?:-t-(?:on|il|elle))?[ ](?:(?:une?|quoi)[ ])?(?:rendez-vous|rdv|reunion|cours|examen|match|controle)
+      | {TO_DO} )\b""", re.X)
+# The same letters without the accent as "arrivé", "passé": in the present only.
+PRESENT = re.compile(r"\b(?:arrive|passe|commence|ferme|rentre|mange|livre|demarre|termine|demenage|joue|travaille)s?\b")
+AUXILIARY = re.compile(r"\b(?:ai|as|a|avons|avez|ont|est|es|suis|sommes|etes|sont|ete|etait|etaient|avait|avaient)[ ](?:(?:bien|deja|pas|tout)[ ])?$"
+                       r"|\b(?:le|un|du|ce|mon|livre)[ ]$")
 OTHER_TIME = re.compile(r"\bprochaine?s?\b|\bdemain\b|\bannees?\b|\ban (?:dernier|passe)\b|\"")
 # "qu'est-ce qu'on a dit hier ?": nothing is left to search for.
 EMPTY_WORDS = set("a ai as avons ont on j je tu il elle nous vous m me l le la les de du des d c ce s se est etait qu que quoi "
@@ -173,6 +314,11 @@ def period_label(first, last, today, part=None):
     return f"Du {name(first, (first.year, first.month) != (last.year, last.month))} au {name(last)}"
 
 
+def to_come(q, text):
+    return bool(TO_COME.search(text)) or any(
+        "é" not in q[m.start():m.end()].lower() and not AUXILIARY.search(text[:m.start()]) for m in PRESENT.finditer(text))
+
+
 def find_period(q, today):
     """"le devis de la semaine dernière" -> ("le devis", {"since", "until", "label"}), bounds as
     rag.search() takes them. (q, None) if no period is named, or if it is not clear which one."""
@@ -184,6 +330,9 @@ def find_period(q, today):
     m = found[0]
     before = text[:m.start()]
     if NOT_BEFORE.search(before) or m["weekday"] and HABIT.search(before) or m["day"] and PLACE.search(text[:m.start("day")]):
+        return q, None
+    past = m["since"] or m["eve"] or m["lastweek"] or m["lastmonth"] or m["n"] or re.search(r"(?:dernier|passe)$", m[0])
+    if not past and to_come(q, text):
         return q, None
     if (m["lastmonth"] or "").endswith("passe") and "é" not in q[m.start():m.end()].lower():  # "le mois passe vite"
         return q, None

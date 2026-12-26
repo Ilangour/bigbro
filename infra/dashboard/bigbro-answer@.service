@@ -1,0 +1,13 @@
+# Answers the question that user %i has just asked in the app. Started by bigbro-answer-%i.path.
+[Unit]
+Description=BigBro answer to %i
+# Several questions in a row are normal: the default (5 starts in 10 s) would stop listening for good.
+StartLimitIntervalSec=60
+StartLimitBurst=30
+
+[Service]
+Type=oneshot
+# Path of the checkout: replaced by install-dashboard.sh.
+ExecStart=/usr/bin/python3 @REPO@/dashboard/answer.py %i
+# Longer than the 60 s left to Claude.
+TimeoutStartSec=90
