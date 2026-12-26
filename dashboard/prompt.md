@@ -17,6 +17,7 @@ found in them.
   media. When the new piece continues a discussion already in the dashboard, return that discussion's `id`
   with its new end, and a summary covering the whole of it. Otherwise `id` is null. Around 8 per full day
   at most: group what belongs together.
+  - `start`, `end`: HH:MM, without seconds.
   - `title`: what it was about, under 60 characters. `summary`: 3 sentences at most, even for a long discussion: what came out of it.
   - `people`: names of the others, not the user. Leave out anyone who cannot be named.
   - `block`: true only if something is stuck because of what was said.

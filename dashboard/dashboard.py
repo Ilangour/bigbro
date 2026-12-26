@@ -27,7 +27,7 @@ MAX_CHARS = 120_000   # of transcript per request; the rest follows in the next 
 KEEP = 300            # earlier versions kept in history/
 WAITS = [2, 10, 30, 60]  # minutes before asking again after 1, 2, 3, 4 or more failures in a row
 COLORS = ["#4ea7c9", "#8f84e0", "#5fb987", "#d49a3c", "#d9779b", "#e08a5b", "#8aa2c2", "#b5b14a", "#5aa9a0", "#a98be0"]
-DAY, HOUR = r"^\d{4}-\d\d-\d\d$", r"^\d\d:\d\d$"
+DAY, HOUR = r"^\d{4}-\d\d-\d\d$", r"^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$"
 
 
 def obj(**props):
@@ -135,12 +135,16 @@ def apply(board, change, text, today):
         p["health"], p["blocker"] = c["health"], c["blocker"]
 
     def target(x, *days):
+        if not all(is_day(d) and d <= today for d in days):
+            refused.append(f"date {days}")
+            return None
+        if x["project"] == "autre" and "autre" not in projects:  # prompt.md always offers it, a new dashboard has none
+            projects["autre"] = {"id": "autre", "name": "Autre", "color": COLORS[len(projects) % len(COLORS)], "state": "", "health": "on",
+                                 "blocker": None, "people": [], "done": [], **{k: [] for k in LISTS}}
+            board["projects"].append(projects["autre"])
         if x["project"] not in projects:
             refused.append(f"unknown project {x['project']!r}")
-        elif not all(is_day(d) and d <= today for d in days):
-            refused.append(f"date {days}")
-        else:
-            return projects[x["project"]]
+        return projects.get(x["project"])
 
     def people(p, names):
         p["people"] += [n for n in dict.fromkeys(names) if n and n not in p["people"]]
@@ -201,6 +205,7 @@ def apply(board, change, text, today):
         if not (re.fullmatch(HOUR, d["start"]) and re.fullmatch(HOUR, d["end"])):
             refused.append(f"hours {d['start']} {d['end']}")
             continue
+        d |= {"start": d["start"][:5], "end": d["end"][:5]}  # Claude often copies the seconds of the transcript
         after = f"{date.fromisoformat(d['date']) + timedelta(days=1)}"  # a discussion can go past midnight
         quotes = [[q["time"], q["who"], q["text"]] for q in d["excerpt"]
                   if said_on(text, d["date"], q["time"], q["text"]) or (q["time"] < d["start"] and said_on(text, after, q["time"], q["text"]))]

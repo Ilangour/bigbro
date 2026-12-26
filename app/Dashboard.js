@@ -296,6 +296,7 @@ function Projects({ data, done, query, open }) {
   return shown.map((p) => {
     const todo = p.mine.filter((t) => !done[taskKey(p, t)]).length;
     const people = [...new Set(p.people)];
+    const summary = (p.health === 'off' && p.blocker) || p.state; // empty for "Autre" at first
     const figures = [todo && `${todo} à faire`, p.theirs.length && `${p.theirs.length} attendu${p.theirs.length > 1 ? 's' : ''}`].filter(Boolean).join(', ');
     return (
       <Pressable key={p.id} onPress={() => open({ project: p.id })} style={({ pressed }) => [s.project, pressed && s.pressed]} accessibilityRole="button">
@@ -304,7 +305,7 @@ function Projects({ data, done, query, open }) {
           <Text style={s.projectName} numberOfLines={1}>{p.name}</Text>
           {p.health !== 'on' && <Health value={p.health} />}
         </View>
-        <Text style={s.state} numberOfLines={2}>{(p.health === 'off' && p.blocker) || p.state}</Text>
+        {!!summary && <Text style={s.state} numberOfLines={2}>{summary}</Text>}
         <View style={s.line}>
           <Text style={[s.meta, s.flex]}>{figures || 'Rien en attente'}</Text>
           <View style={s.stack}>{people.slice(0, 4).map((n, i) => <Avatar key={n} name={n} size={20} overlap={i > 0} />)}
@@ -324,7 +325,7 @@ function Project({ p, ticks, reading }) {
       <View style={[s.line, s.gapBelow]}><Dot color={p.color} size={14} /><Text style={s.title} accessibilityRole="header">{p.name}</Text></View>
       {p.health !== 'on' && !stuck && <View style={[s.line, s.gapBelow]}><Health value={p.health} /></View>}
       {p.blocker && <View style={s.blocker}><Text style={s.blockerTitle}>{stuck ? 'Bloqué' : 'Bloquant'}</Text><Text style={s.lead}>{p.blocker}</Text></View>}
-      <Text style={p.blocker ? s.body : s.lead}>{p.state}</Text>
+      {!!p.state && <Text style={p.blocker ? s.body : s.lead}>{p.state}</Text>}
 
       <Heading count={left.length}>À faire par toi</Heading>
       {!left.length && <Text style={s.meta}>Rien en attente de ton côté.</Text>}

@@ -117,6 +117,17 @@ q = lambda t, text: {"time": t, "who": "Mia", "text": text}
 r = apply(b, EMPTY | {"discussions": [talk(date="2026-12-23", start="23:55", end="00:05", excerpt=[q("00:01:00", "c'est trop tôt"), q("09:12:00", "on verra demain"), q("00:01:00", "on livre lundi")])]}, heard, TODAY)
 assert [x[2] for x in b["projects"][0]["episodes"][0]["excerpt"]] == ["c'est trop tôt", "on verra demain"] and len(r) == 1
 
+# Hours with seconds, as Claude often gives them, are kept without; what is not an hour is refused
+b = board()
+r = apply(b, EMPTY | {"discussions": [talk(date="2026-12-23", start="23:55:10", end="00:01:04", excerpt=[q("00:01:00", "c'est trop tôt")]), talk(start="25:99", end="26:00")]}, heard, TODAY)
+e = b["projects"][0]["episodes"][0]
+assert (e["start"], e["end"], len(e["excerpt"])) == ("23:55", "00:01", 1) and r == ["hours 25:99 26:00"] and len(b["projects"][0]["episodes"]) == 2
+
+# "autre" on a new dashboard: created with its first entry, so none is lost
+b = {"updated": "", "projects": []}
+assert apply(b, EMPTY | {"todo": [{"project": "autre", "what": "x", "since": TODAY, "due": None}], "discussions": [talk(project="autre")]}, "", TODAY) == []
+assert [(p["id"], len(p["mine"]), len(p["episodes"])) for p in b["projects"]] == [("autre", 1, 1)]
+
 # Dates and sources: what does not hold is dropped, never the entry
 src = lambda text, day=TODAY: {"date": day, "time": "09:12:00", "text": text}
 task = lambda what, **k: {"project": "stock", "what": what, "since": TODAY, "due": None, "due_on": None, "source": None} | k
