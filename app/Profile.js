@@ -7,7 +7,7 @@ import { StatusBar } from 'expo-status-bar';
 import { accountName, basicAuth, dayLabel, deletedOn, spoken } from './logic';
 import { checkPc } from './Guide';
 import { AI_STATE } from './Ai';
-import { C, TOP } from './theme';
+import { Button, C, T, TOP } from './theme';
 
 async function pc(pairing, file, body) {
   const abort = new AbortController();
@@ -24,10 +24,6 @@ async function pc(pairing, file, body) {
     clearTimeout(timer);
   }
 }
-
-const Link = ({ label, onPress }) => (
-  <Pressable onPress={onPress} style={s.link} accessibilityRole="button"><Text style={s.linkText}>{label}</Text></Pressable>
-);
 
 export default function Profile({ pairing, ai, onClose, onPair, onAi }) {
   const [state, setState] = useState(null); // of the PC: { ok | error, text }
@@ -83,22 +79,22 @@ export default function Profile({ pairing, ai, onClose, onPair, onAi }) {
       <StatusBar style="light" />
       <FlatList data={settings && audios ? audios : []} keyExtractor={(a) => a.name} contentContainerStyle={s.content}
         ListHeaderComponent={
-          <View>
-            <Link label="‹ Retour" onPress={onClose} />
+          <View style={s.above}>
+            <Button back label="Retour" onPress={onClose} />
             <Text style={s.title} accessibilityRole="header">Profil</Text>
             <Text style={s.text}>{pairing ? accountName(pairing) : 'Pas encore relié. Tes enregistrements restent sur ce téléphone.'}</Text>
             {pairing && (
-              <Pressable onPress={check} accessibilityRole="button" accessibilityHint="Vérifie à nouveau">
+              <Pressable onPress={check} style={({ pressed }) => [s.state, pressed && s.pressed]} accessibilityRole="button" accessibilityHint="Vérifie à nouveau">
                 <Text style={state?.ok ? s.ok : state?.error ? s.warn : s.muted}>{state?.text ?? ' '}</Text>
               </Pressable>
             )}
-            <Link label={pairing ? 'Changer de compte' : 'Relier un PC'} onPress={onPair} />
+            <Button quiet opens label={pairing ? 'Changer de compte' : 'Relier un PC'} onPress={onPair} />
 
             {pairing && (
               <>
                 <Text style={s.heading}>Mon IA</Text>
                 <Text style={ai === 'refused' ? s.warn : s.muted}>{AI_STATE[ai] ?? 'Elle remplit ton tableau de bord.'}</Text>
-                <Link label={ai === 'missing' ? 'Brancher mon IA' : 'Changer d’IA'} onPress={onAi} />
+                <Button quiet opens label={ai === 'missing' ? 'Brancher mon IA' : 'Changer d’IA'} onPress={onAi} />
 
                 <Text style={s.heading}>Mes audios</Text>
                 {error && <Text style={s.warn}>{error}</Text>}
@@ -106,7 +102,7 @@ export default function Profile({ pairing, ai, onClose, onPair, onAi }) {
                   <>
                     <View style={s.row}>
                       <Text style={[s.text, s.flex]}>Supprimer après transcription</Text>
-                      <Switch value={deleting} onValueChange={onDelete} trackColor={{ true: C.accent, false: C.box }} thumbColor="#fff" accessibilityLabel="Supprimer les audios après transcription" />
+                      <Switch value={deleting} onValueChange={onDelete} trackColor={{ true: C.green, false: C.box }} thumbColor={C.text} accessibilityLabel="Supprimer les audios après transcription" />
                     </View>
                     <Text style={s.muted}>{deleting
                       ? 'Chaque audio est supprimé du PC 24 h après sa transcription. Coche ceux que tu veux garder. Le texte reste.'
@@ -123,7 +119,7 @@ export default function Profile({ pairing, ai, onClose, onPair, onAi }) {
           const end = deletedOn(a, settings);
           const choice = deleting && (kept || end !== null);
           return (
-            <Pressable onPress={() => tick(a.name)} disabled={!choice} style={s.row}
+            <Pressable onPress={() => tick(a.name)} disabled={!choice} style={({ pressed }) => [s.row, pressed && s.pressed]}
               accessibilityRole="checkbox" accessibilityState={{ checked: kept, disabled: !choice }}>
               <View style={s.flex}>
                 <Text style={s.text}>{a.start ? `${dayLabel(a.start.slice(0, 10))}, ${a.start.slice(11, 16)}` : a.name}</Text>
@@ -140,18 +136,19 @@ export default function Profile({ pairing, ai, onClose, onPair, onAi }) {
 const s = StyleSheet.create({
   screen: { flex: 1, paddingTop: TOP, backgroundColor: C.bg },
   flex: { flex: 1 },
-  content: { paddingTop: 8, paddingHorizontal: 20, paddingBottom: 60 },
-  title: { color: C.text, fontSize: 30, fontWeight: '700', letterSpacing: -0.6, marginBottom: 12 },
-  heading: { color: C.text, fontSize: 19, fontWeight: '600', marginTop: 28, marginBottom: 6 },
-  text: { color: C.text, fontSize: 17, lineHeight: 25 },
-  muted: { color: C.dim, fontSize: 15, lineHeight: 22 },
-  gap: { marginTop: 16 },
-  ok: { color: C.green, fontSize: 15, lineHeight: 22 },
-  warn: { color: C.amber, fontSize: 15, lineHeight: 22 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: C.line2 },
-  box: { width: 26, height: 26, borderRadius: 7, borderWidth: 2, borderColor: C.dim, alignItems: 'center', justifyContent: 'center' },
-  boxOn: { backgroundColor: C.accent, borderColor: C.accent },
-  check: { color: '#fff', fontSize: 15, fontWeight: '700' },
-  link: { alignSelf: 'flex-start', paddingVertical: 12 },
-  linkText: { color: C.link, fontSize: 16, fontWeight: '500' },
+  content: { paddingTop: 4, paddingHorizontal: 20, paddingBottom: 60 },
+  title: { ...T.title, color: C.text, marginBottom: 8 },
+  heading: { ...T.head, color: C.text, marginTop: 24, marginBottom: 4 },
+  text: { ...T.body, color: C.text },
+  muted: { ...T.small, color: C.dim },
+  gap: { marginTop: 12 },
+  above: { paddingBottom: 8 },
+  ok: { ...T.small, color: C.green },
+  warn: { ...T.small, color: C.amber },
+  state: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingVertical: 8, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 8 },
+  pressed: { backgroundColor: C.raised },
+  box: { width: 24, height: 24, borderRadius: 7, borderWidth: 2, borderColor: C.box, alignItems: 'center', justifyContent: 'center' },
+  boxOn: { backgroundColor: C.text, borderColor: C.text },
+  check: { ...T.small, color: C.bg, fontWeight: '700' },
 });
