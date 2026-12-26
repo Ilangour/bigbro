@@ -63,12 +63,16 @@ the machine and the phone, with the same account. No other account is needed.
 
 ```bash
 git clone https://github.com/Ilangour/bigbro && cd bigbro
-infra/compose/setup.sh           # checks, passwords, services, then the QR code for the phone; can be run again
+infra/compose/setup.sh           # checks, passwords, services, QR code for the phone, models; can be run again
 infra/compose/mcp-register.sh    # optional: search from Claude Code
 ```
 
-When something is missing, `setup.sh` prints `TODO:` with what to do. The WebDAV port only listens on
-127.0.0.1 and is opened to your tailnet, and nothing else, with
+The first run downloads about 5 GB. The QR code comes before the speech models: scan it while they download. What
+you record waits on the computer and becomes text once they are there. It is finished when it prints `READY`.
+
+When something is missing, `setup.sh` prints `TODO:` with what to do; run it again after that. If another program
+uses port 8090 or 8091, write `WEBDAV_PORT=8095` or `RAG_PORT=8096` in `infra/compose/.env`. The WebDAV port only
+listens on 127.0.0.1 and is opened to your tailnet, and nothing else, with
 `tailscale serve --bg --tcp 8090 tcp://localhost:8090` (undo with `tailscale serve reset`).
 
 Scan the QR code with the BigBro app (`infra/compose/pair.sh` shows it again): it holds the address and the
@@ -122,6 +126,9 @@ so that a refused or finished task is not proposed again. Erasing a recording al
 infra/dashboard/install-dashboard.sh yourname   # systemd user timer, or launchd on a Mac; no sudo
 journalctl --user -u bigbro-dashboard@yourname -f
 ```
+
+On Linux it also asks systemd to keep the dashboard running when your session is closed (`loginctl enable-linger`).
+If that is refused, it prints the command to run.
 
 The same script turns on the answers: **run it again after updating an earlier install**. When someone asks for an
 answer in the app, and only then, their question and the passages the search has just shown them (30 at most) are
@@ -197,6 +204,7 @@ docker run --rm -v "$PWD/transcriber":/t -w /t --entrypoint python compose-trans
 docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.py
 (cd dashboard && python3 test_dashboard.py && python3 test_answer.py)
 infra/compose/test_check.sh
+infra/compose/test_setup.sh
 (cd app && node --test)
 ```
 

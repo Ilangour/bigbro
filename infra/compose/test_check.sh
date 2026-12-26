@@ -17,7 +17,7 @@ echo sent >> "$HOME/curls"
 F
 cat > "$T/bin/df" <<'F'
 #!/bin/sh
-echo "Use%"; echo " 50%"
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "/dev/disk 100 50 50 50% /"
 F
 chmod +x "$T"/bin/*
 

@@ -45,7 +45,7 @@ if [ -f "$DATA/.last-backup" ] && [ -z "$(find "$DATA/.last-backup" -mmin -1560)
   add backup "No successful backup for more than 26 h."
 fi
 
-used=$(df --output=pcent "$DATA" | tail -1 | tr -dc 0-9)
+used=$(df -P "$DATA" | sed -n '2s/.* \([0-9]*\)%.*/\1/p')
 [ "$used" -lt 90 ] || add disk "Disk ${used}% full."
 
 told=" $(cat "$DATA/.last-alert" 2>/dev/null) "

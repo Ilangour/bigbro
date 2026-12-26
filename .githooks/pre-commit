@@ -12,5 +12,7 @@ echo "pre-commit: dashboard"
 (cd dashboard && python3 test_dashboard.py && python3 test_answer.py)
 echo "pre-commit: check.sh"
 infra/compose/test_check.sh
+echo "pre-commit: setup.sh"
+infra/compose/test_setup.sh
 echo "pre-commit: app"
 (cd app && node --test)
