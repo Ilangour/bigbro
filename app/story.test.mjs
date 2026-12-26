@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bornOn, coverLabel, lengths, missingOf, onPhone, rowsOf, stripOf, summedUpTo, talksOf } from './story.js';
+import { bornOn, coverLabel, lengths, missingOf, onPhone, rowsOf, stripOf, summedUpTo, talksOf, withPhone } from './story.js';
 
 const DAY = '2026-12-22';
 const cover = [['08:02', '09:21', 'voice'], ['09:21', '09:51', 'quiet'], ['09:51', '10:20', 'voice'], ['10:20', '10:35', 'missing'], ['10:35', '12:06', 'voice'],
@@ -78,9 +78,19 @@ test('titles and gaps at their place in the text', () => {
   const rows = rowsOf(turns, { talks: talksOf(board, DAY), cover, unheard: [['10:44:12', 29], ['10:50:00', 4]] });
   assert.deepEqual(rows.map((r) => r.talk?.e.title ?? r.turn?.[2] ?? r.text), [
     'Bonjour.', 'La serre', 'La serre est prête.', 'Aucune parole de 09:21 à 09:51', 'Une partie n’est jamais arrivée, vers 10:20',
-    'On a parlé ici, mais c’était trop loin ou trop bas pour l’écrire (29 s)', 'À tout à l’heure.', 'Rien d’enregistré de 12:06 à 12:41', 'Me revoilà.',
+    'On a parlé ici, mais c’était trop loin ou trop bas pour l’écrire (29\u00a0s)', 'À tout à l’heure.', 'Rien d’enregistré de 12:06 à 12:41', 'Me revoilà.',
     'Le vitrier', 'Le vitrier passe.', 'Rien d’enregistré de 13:00 à 13:10', 'En cours de lecture, à partir de 17:25', 'Le batteur', 'Un batteur ?', 'Demain.']);
   assert.deepEqual(rowsOf([], { talks: talksOf(board, DAY), cover }), []);
+});
+
+test('perhaps someone spoke, too far', () => {
+  const texts = (more) => rowsOf(turns, more).filter((r) => r.kind === 'gap').map((r) => r.text);
+  assert.deepEqual(texts({ faint: [['09:10:00', 29]] }), ['On a peut-être parlé ici, trop loin ou trop bas pour l’écrire (29\u00a0s)']);
+  // Close together: one line, at the first one. 2 minutes without any: another line.
+  assert.deepEqual(texts({ faint: [['09:10:00', 20], ['09:12:19', 15], ['09:14:00', 40], ['09:16:40', 12]] }),
+    ['On a peut-être parlé ici, trop loin ou trop bas pour l’écrire (1\u00a0min)', 'On a peut-être parlé ici, trop loin ou trop bas pour l’écrire (12\u00a0s)']);
+  assert.deepEqual(texts({ cover, faint: [['09:30:00', 12]] }).slice(0, 2), ['On a peut-être parlé ici, trop loin ou trop bas pour l’écrire (12\u00a0s)', 'Rien d’écrit de 09:21 à 09:51']);
+  assert.deepEqual(texts({ faint: undefined }), []); // an older PC
 });
 
 test('text after the summary', () => {
@@ -91,9 +101,51 @@ test('text after the summary', () => {
   assert.equal(summedUpTo(undefined, DAY, turns), null);
 });
 
-test('parts still on the phone, on the day they began', () => {
-  const names = ['2026-12-22_23-40-00 1.m4a', '2026-12-22_23-40-00 2.m4a', '2026-12-22_23-40-00 3.m4a', 'autre.m4a'];
-  assert.equal(onPhone(names, DAY), '2 parties attendent sur ce téléphone');
-  assert.equal(onPhone(names, '2026-12-23'), 'Une partie attend sur ce téléphone');
-  assert.equal(onPhone(names, '2026-12-24'), null);
+// --- Parts still on the phone ---
+const part = (n, start = '10-20-00') => `${DAY}_${start} ${n}.m4a`;
+const around = (from, to, state) => [['08:00', from, 'voice'], [from, to, state], [to, '12:00', 'voice']];
+
+test('a part that waits on the phone is not lost, and is said once', () => {
+  const c = withPhone(around('10:20', '10:35', 'missing'), [part(1)], DAY);
+  assert.deepEqual(c, around('10:20', '10:35', 'phone'));
+  assert.deepEqual(says(c), ['Une partie attend sur ce téléphone, vers 10:20']);
+  assert.equal(coverLabel(c), 'Enregistré de 08:00 à 12:00. Une partie attend sur ce téléphone, vers 10:20.');
+  assert.deepEqual(rowsOf(turns, { cover: c }).filter((r) => r.kind === 'gap').map((r) => [r.state, r.text]), [['phone', 'Une partie attend sur ce téléphone, vers 10:20']]);
+});
+
+test('only the parts the phone has', () => {
+  const three = around('10:20', '11:05', 'missing');
+  assert.deepEqual(withPhone(three, [part(2)], DAY).slice(1, 4), [['10:20', '10:35', 'missing'], ['10:35', '10:50', 'phone'], ['10:50', '11:05', 'missing']]);
+  assert.deepEqual(says(withPhone(three, [part(2)], DAY)), ['2 parties ne sont jamais arrivées, vers 10:20 et 10:50', 'Une partie attend sur ce téléphone, vers 10:35']);
+  assert.deepEqual(says(withPhone(three, [part(1), part(2), part(3)], DAY)), ['3 parties attendent sur ce téléphone, vers 10:20']);
+  assert.equal(withPhone(three, [part(1, '10-20-00').replace(DAY, '2026-12-21'), 'autre.m4a'], DAY), three); // another day
+  assert.equal(withPhone(three, [], DAY), three);
+});
+
+test('after the last part received, and midnight', () => {
+  assert.deepEqual(says(withPhone([['08:00', '10:20', 'voice']], [part(1)], DAY)), ['Une partie attend sur ce téléphone, vers 10:20']);
+  assert.deepEqual(withPhone([['08:00', '10:20', 'voice'], ['10:20', '10:50', 'off'], ['10:50', '11:00', 'voice']], [part(1)], DAY).slice(1, 3), [['10:20', '10:35', 'phone'], ['10:35', '10:50', 'off']]);
+  const night = [part(1, '23-50-00')];
+  assert.deepEqual(withPhone([['23:35', '23:50', 'voice'], ['23:50', '24:00', 'missing']], night, DAY), [['23:35', '23:50', 'voice'], ['23:50', '24:00', 'phone']]);
+  assert.deepEqual(withPhone([['00:00', '00:05', 'missing'], ['00:05', '00:20', 'quiet']], night, '2026-12-23')[0], ['00:00', '00:05', 'phone']);
+});
+
+test('the PC places a part later than its own hour, after one dated late', () => {
+  assert.deepEqual(says(withPhone(around('10:24', '10:39', 'missing'), [part(1)], DAY)), ['Une partie attend sur ce téléphone, vers 10:24']); // no scrap left over
+  const late = around('11:30', '11:45', 'missing'), problems = [{ recording: `${DAY}_10-20-00`, last_part_seen: 2, problems: { 1: 'missing' } }];
+  assert.deepEqual(says(withPhone(late, [part(1)], DAY, problems)), ['Une partie attend sur ce téléphone, vers 11:30']);
+  assert.deepEqual(says(withPhone(late, [part(1)], DAY)), ['Une partie n’est jamais arrivée, vers 11:30', 'Une partie attend sur ce téléphone, vers 10:20']); // it may be another one
+});
+
+test('a day that is still being read, or an older PC without cover', () => {
+  assert.equal(lengths({ recorded_seconds: 0, speech_seconds: 0, cover: withPhone([['08:00', '08:15', 'waiting']], [part(1)], DAY) }), 'En cours de lecture');
+  assert.equal(lengths({ recorded_seconds: 900, speech_seconds: 0, cover: withPhone([['08:00', '08:15', 'quiet']], [part(1)], DAY) }), '15 min enregistrées, aucune parole pour l’instant');
+  assert.equal(withPhone(undefined, [part(1)], DAY), undefined);
+  for (const state of ['voice', 'quiet', 'waiting']) { // just received, still in the queue for a moment
+    const cover = [['10:20', '10:35', state]];
+    assert.deepEqual(withPhone(cover, [part(1)], DAY), cover);
+  }
+  assert.equal(onPhone([part(1)], DAY), 'Une partie attend sur ce téléphone, vers 10:20');
+  assert.equal(onPhone([part(1), part(2), part(4)], DAY), '3 parties attendent sur ce téléphone, vers 10:20 et 11:05');
+  assert.equal(onPhone([part(1)], '2026-12-24'), null);
 });

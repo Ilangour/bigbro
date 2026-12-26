@@ -134,7 +134,7 @@ def main():
         result = {"label": label, "date": datetime.now().isoformat(timespec="seconds"),
                   "total_seconds": round(time.monotonic() - t0), "excerpts": {}}
         print(f"\n{label}\n{'excerpt':8} {'transcr.':>9} {'speakers':>9} {'word err.':>10} {'same speaker':>13} "
-              f"{'repeats':>8} {'longest':>8} {'true err.':>10} {'true spk.':>10} {'unheard':>8}")
+              f"{'repeats':>8} {'longest':>8} {'true err.':>10} {'true spk.':>10} {'unheard':>8} {'faint':>7} {'ear':>6}")
         for name, hyp in got.items():
             ref = json.loads((BENCH / "reference" / f"{name}.json").read_text())
             row = {"transcription_s": hyp["transcription_seconds"], "diarization_s": hyp["diarization_seconds"],
@@ -146,11 +146,13 @@ def main():
             row["true_wer"], row["true_speaker"] = (against_truth(json.loads(truth.read_text())["segments"], hyp["segments"])
                                                     if truth.exists() else (None, None))
             row["unheard_s"] = hyp.get("unheard_seconds")  # heard by the voice filter, not written
+            row["faint_s"], row["ear_s"] = hyp.get("faint_seconds"), hyp.get("ear_seconds")  # heard by pyannote only; time it took
             pct = lambda x: "-" if x is None else f"{x:.1%}"
             result["excerpts"][name] = row
             print(f"{name:8} {row['transcription_s']:>8.0f}s {row['diarization_s'] or 0:>8.0f}s "
                   f"{row['wer']:>10.1%} {row['same_speaker']:>13.1%} {row['repeats']:>8} {row['longest_s']:>7.0f}s "
-                  f"{pct(row['true_wer']):>10} {pct(row['true_speaker']):>10} {row['unheard_s'] or 0:>7.0f}s")
+                  f"{pct(row['true_wer']):>10} {pct(row['true_speaker']):>10} {row['unheard_s'] or 0:>7.0f}s "
+                  f"{row['faint_s'] or 0:>6.0f}s {row['ear_s'] or 0:>5.1f}s")
         with open(BENCH_OUT / "results.jsonl", "a") as f:
             f.write(json.dumps(result) + "\n")
     else:

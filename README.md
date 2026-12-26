@@ -27,10 +27,12 @@ rag          BGE-M3 embeddings + hybrid search (vectors + full text, scores adde
   transcribes it, assigns speakers and recognises known voices (samples in `data/voices/<user>/<name>/`).
   Handles recordings split into 15-minute parts (`YYYY-MM-DD_HH-MM-SS N.m4a`, recording start time and
   part number) to date each part (`SPLIT_S` in `transcriber/transcriber.py`).
+  Notes where someone may have spoken too far away to be written: the app says it at that place in the text.
 - **rag/**: indexes the transcripts into Postgres and exposes three MCP tools:
   `search` (free-form query, date and speaker filters), `transcript` (raw text of a period),
   `days` (available days, plus recording parts that were never received, arrived empty
   or failed, so you know what to re-send from the phone).
+  In the app, an unknown voice keeps one number through a day when the PC is sure it is the same one.
 - **app/**: the phone app (Expo, iPhone and Android): records, cuts a part every 15 minutes, sends each
   part as soon as it is finished and keeps retrying until the receiver confirms it (see below). It also
   shows the dashboard (projects, to-dos, activity, people) from `dashboard.json` in the upload folder.
@@ -42,6 +44,8 @@ rag          BGE-M3 embeddings + hybrid search (vectors + full text, scores adde
   on the PC. `transcriber.py` applies both (nothing is ever deleted without such a choice), and `backup.sh` takes
   the same recordings out of the backups at its next run.
   It also tells which hours were recorded, quiet, missing or not read yet. A search never waits for the indexing.
+  On Android the recording goes on when the app is closed (Back, swiped away): stop it from the app or from its
+  notification. On iPhone, lock the screen but do not close the app.
 - **dashboard/**: keeps that file up to date as transcripts arrive, and answers questions with their sources,
   with Claude (optional, see below).
 - **infra/compose/**: the `compose.yml` for the four services and the install scripts.
@@ -63,12 +67,16 @@ the machine and the phone, with the same account. No other account is needed.
 
 ```bash
 git clone https://github.com/Ilangour/bigbro && cd bigbro
-infra/compose/setup.sh           # checks, passwords, services, then the QR code for the phone; can be run again
+infra/compose/setup.sh           # checks, passwords, services, QR code for the phone, models; can be run again
 infra/compose/mcp-register.sh    # optional: search from Claude Code
 ```
 
-When something is missing, `setup.sh` prints `TODO:` with what to do. The WebDAV port only listens on
-127.0.0.1 and is opened to your tailnet, and nothing else, with
+The first run downloads about 5 GB. The QR code comes before the speech models: scan it while they download. What
+you record waits on the computer and becomes text once they are there. It is finished when it prints `READY`.
+
+When something is missing, `setup.sh` prints `TODO:` with what to do; run it again after that. If another program
+uses port 8090 or 8091, write `WEBDAV_PORT=8095` or `RAG_PORT=8096` in `infra/compose/.env`. The WebDAV port only
+listens on 127.0.0.1 and is opened to your tailnet, and nothing else, with
 `tailscale serve --bg --tcp 8090 tcp://localhost:8090` (undo with `tailscale serve reset`).
 
 Scan the QR code with the BigBro app (`infra/compose/pair.sh` shows it again): it holds the address and the
@@ -114,14 +122,21 @@ returns changes, which are checked before they are applied; the last 300 version
 and are taken at a later run: 2 minutes after the first failure, then 10, 30 and 60 (to try at once, delete
 `data/dashboard/<user>/retry.json`). A transcript that cannot be read is skipped and named in the journal.
 
-What the person decides in the app (a task done, "not for me", put back, a name corrected) is kept in
-`data/dashboard/<user>/acts.jsonl` and applied on top of Claude's board, which it never changes. Claude is told of it,
-so that a refused or finished task is not proposed again. Erasing a recording also takes its words out of that file.
+What the person decides in the app (a task done, "not for me", put back, its words or due date corrected, a name
+corrected) is kept in `data/dashboard/<user>/acts.jsonl` and applied on top of Claude's board, which it never changes.
+Claude is told of it, so that a refused or finished task is not proposed again. Erasing a recording also takes its words out of that file.
+The names corrected there are also used in Days and in its search; the text itself is never rewritten.
+
+`dashboard/try_extraction.py` measures a change of `prompt.md` or of the model on 14 invented talks (42 calls, about
+$1.30, with your account): run the whole set twice and read each gap.
 
 ```bash
 infra/dashboard/install-dashboard.sh yourname   # systemd user timer, or launchd on a Mac; no sudo
 journalctl --user -u bigbro-dashboard@yourname -f
 ```
+
+On Linux it also asks systemd to keep the dashboard running when your session is closed (`loginctl enable-linger`).
+If that is refused, it prints the command to run.
 
 The same script turns on the answers: **run it again after updating an earlier install**. When someone asks for an
 answer in the app, and only then, their question and the passages the search has just shown them (30 at most) are
@@ -197,6 +212,7 @@ docker run --rm -v "$PWD/transcriber":/t -w /t --entrypoint python compose-trans
 docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.py
 (cd dashboard && python3 test_dashboard.py && python3 test_answer.py)
 infra/compose/test_check.sh
+infra/compose/test_setup.sh
 (cd app && node --test)
 ```
 

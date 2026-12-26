@@ -5,11 +5,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p secrets/users secrets/mcp-tokens && chmod 700 secrets secrets/users secrets/mcp-tokens  # add-user.sh
-if [ ! -e secrets/htpasswd ]; then
+if [ ! -s secrets/htpasswd ]; then  # empty: an earlier run was cut
   user=bigbro
   pw=$(openssl rand -base64 18 | tr -d '/+=')
   printf 'user: %s\npassword: %s\n' "$user" "$pw" > secrets/webdav-password.txt
-  docker run --rm httpd:2.4-alpine htpasswd -nbB "$user" "$pw" > secrets/htpasswd
+  hash=$(docker run --rm httpd:2.4-alpine htpasswd -nbB "$user" "$pw")  # fails without the Internet, the first time
+  printf '%s\n' "$hash" > secrets/htpasswd
   echo "OK: WebDAV login created in secrets/webdav-password.txt"
 fi
 # rag service: Postgres password and Bearer token of the MCP server (never printed).

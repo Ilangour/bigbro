@@ -26,6 +26,7 @@ OWNER = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")  # same rule as infra/compose/ad
 VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", "0.6"))
 # Two known voices closer than this to the same speaker: no name rather than a wrong one.
 VOICE_MARGIN = float(os.environ.get("VOICE_MARGIN", "0.10"))
+MIN_SPEECH_S = 5.0  # a voice heard for less gets no name: its embedding says little
 UNHEARD_S = 3.0  # speech without any word for longer than this is reported (the filter bridges 2 s silences)
 # Sensitivity of the Silero silence filter (faster-whisper default 0.5): lower = keeps faint voices
 # (phone in a pocket, low voice), at the cost of a few possible hallucinations on noise.
@@ -81,9 +82,37 @@ def unheard(heard, words, longest=UNHEARD_S):
     return gaps
 
 
-def name_speakers(labels, embeddings, voices, threshold, margin=0.0):
+def joined(spans, gap=1.5):
+    """Intervals [start, end] less than `gap` seconds apart make one, in order. A person who speaks breathes and
+    hesitates: at 0.5 s a far voice came in scraps of a few seconds, too short for the phone to show."""
+    out = []
+    for a, b in sorted(spans):
+        if out and a - out[-1][1] < gap:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def second_ear(diarizer, audio):
+    """Where pyannote hears speech in the whole file, the voices too faint for the voice filter included: its
+    segmentation alone, without the voice embeddings (6 s for 10 min). A noise with the rhythm of speech deceives it."""
+    import numpy as np
+    import torch
+    spans, step = [], 1800 * 16000  # half an hour at a time: a recording of several hours must fit in memory
+    for at in range(0, len(audio), step):
+        seg = diarizer.get_segmentations({"waveform": torch.from_numpy(audio[at:at + step])[None], "sample_rate": 16000})
+        count = diarizer.speaker_count(seg, diarizer._segmentation.model.receptive_field, warm_up=(0.0, 0.0))
+        edges = np.flatnonzero(np.diff(np.r_[0, count.data[:, 0] > 0, 0]))
+        spans += [(at / 16000 + count.sliding_window[a].middle, at / 16000 + count.sliding_window[b - 1].middle)
+                  for a, b in zip(edges[::2], edges[1::2])]
+    return joined(spans)
+
+
+def name_speakers(labels, embeddings, voices, threshold, margin=0.0, seconds=None):
     """For each speaker in the file, the closest known voice (cosine similarity) if it reaches the
-    threshold and the second one is not within the margin. Returns {label: (name or None,
+    threshold, the second one is not within the margin, and the speaker was heard for MIN_SPEECH_S
+    (seconds: {label: seconds of speech}). Returns {label: (name or None,
     similarity or None, [(similarity, voice), ...] from the closest)}."""
     import numpy as np
     names = {}
@@ -92,7 +121,8 @@ def name_speakers(labels, embeddings, voices, threshold, margin=0.0):
         if not np.isnan(emb).any():
             emb = emb / np.linalg.norm(emb)
             close = sorted(((float(emb @ ref), name) for name, ref in voices.items()), reverse=True)
-        sure = close and close[0][0] >= threshold and (len(close) < 2 or close[0][0] - close[1][0] >= margin)
+        sure = close and close[0][0] >= threshold and (len(close) < 2 or close[0][0] - close[1][0] >= margin) \
+            and (seconds is None or seconds.get(label, 0) >= MIN_SPEECH_S)
         names[label] = (close[0][1] if sure else None, close[0][0] if close else None, close)
     return names
 
@@ -493,7 +523,8 @@ def process(path, whisper, diarizer, voices, out=None):
     chunks = get_speech_timestamps(audio, VadOptions(threshold=VAD_THRESHOLD))
     segments = transcribe(whisper, audio, chunks) if chunks else []
     heard = [(c["start"] / 16000, c["end"] / 16000) for c in chunks]
-    missed = unheard(heard, [w for s in segments for w in s.pop("words")])
+    words = [w for s in segments for w in s.pop("words")]
+    missed = unheard(heard, words)
     t1 = time.monotonic()
 
     speakers = {}
@@ -504,20 +535,30 @@ def process(path, whisper, diarizer, voices, out=None):
         speech = np.concatenate([audio[int(a * 16000):int(b * 16000)] for a, b in spans])
         result = diarize(diarizer, speech)
         labels = result.speaker_diarization.labels()
-        names = name_speakers(labels, result.speaker_embeddings, voices, VOICE_THRESHOLD, VOICE_MARGIN)
+        # "exclusive" = no overlapping speakers: meant by pyannote for alignment with a text
+        turns = [(to_file_time(turn.start, spans), to_file_time(turn.end, spans), speaker)
+                 for turn, _, speaker in result.exclusive_speaker_diarization.itertracks(yield_label=True)]
+        spoken = {label: result.exclusive_speaker_diarization.label_duration(label) for label in labels}
+        names = name_speakers(labels, result.speaker_embeddings, voices, VOICE_THRESHOLD, VOICE_MARGIN, spoken)
         # Embedding kept in the JSON: lets voices added later be recognised after the fact.
         # The two closest voices too, named or not: to set VOICE_MARGIN again without the audio.
         speakers = {label: {"name": names[label][0],
                             "similarity": None if names[label][1] is None else round(names[label][1], 3),
                             "closest": [[name, round(s, 3)] for s, name in names[label][2][:2]],
+                            "seconds": round(spoken[label], 1),  # of speech alone
                             "embedding": [round(float(x), 5) for x in emb]}
                     for label, emb in zip(labels, result.speaker_embeddings)}
-        # "exclusive" = no overlapping speakers: meant by pyannote for alignment with a text
-        turns = [(to_file_time(turn.start, spans), to_file_time(turn.end, spans),
-                  names.get(speaker, (None,))[0] or speaker)
-                 for turn, _, speaker in result.exclusive_speaker_diarization.itertracks(yield_label=True)]
-        assign_speakers(segments, turns)
+        assign_speakers(segments, [(a, b, names.get(who, (None,))[0] or who) for a, b, who in turns])
     t2 = time.monotonic()
+
+    faint = {}
+    if diarizer:
+        try:
+            # Heard by pyannote, without a word, and not already in `missed`
+            gaps = unheard(second_ear(diarizer, audio), words + [tuple(m) for m in missed])
+            faint = {"faint": gaps, "faint_seconds": round(sum(b - a for a, b in gaps), 2), "ear_seconds": round(time.monotonic() - t2, 2)}
+        except Exception as e:  # never lose the transcript for it, not even on a MemoryError
+            log.warning("%s: faint speech not looked for (%s: %s)", path.name, type(e).__name__, e)
 
     start = started_at(path, out, seconds)
     out.mkdir(parents=True, exist_ok=True)
@@ -537,6 +578,7 @@ def process(path, whisper, diarizer, voices, out=None):
         "speakers": speakers,
         "unheard": missed,  # [[start, end], ...] in seconds: speech heard by the voice filter, not written
         "unheard_seconds": round(sum(b - a for a, b in missed), 2),
+        **faint,  # "faint", same format: speech the voice filter did not hear, too far or too low, or a noise like speech
         "segments": segments,
     }, ensure_ascii=False, indent=2))
     log.info("%s: %.0f s of audio, transcription %.1f s (x%.2f), diarization %s, %d segments",

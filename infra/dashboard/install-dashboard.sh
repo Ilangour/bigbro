@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Keeps a user's dashboard up to date as transcripts arrive, and answers the questions they ask in the app
-# (systemd user units, or launchd agents on a Mac; no sudo). Run it again after an update: it replaces what it installed.
+# (systemd user units, or launchd agents on a Mac; no sudo needed to install). Run it again after an update: it replaces what it installed.
 #   infra/dashboard/install-dashboard.sh <owner>
 # Needs Claude Code signed in on this machine: the text of the transcripts is sent to Anthropic with that account.
 set -euo pipefail
@@ -50,4 +50,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now "bigbro-dashboard@$owner.timer"
 systemctl --user enable "bigbro-answer-$owner.path"
 systemctl --user restart "bigbro-answer-$owner.path"  # it may already watch another folder
+# Without this, they stop when the session closes, and wait for a login after a restart.
+loginctl --no-ask-password enable-linger 2>/dev/null ||
+  echo "TODO: run this, else the dashboard stops when your session closes: sudo loginctl enable-linger $(id -un)"
 echo "OK. Follow it with: journalctl --user -u bigbro-dashboard@$owner -u bigbro-answer@$owner -f"

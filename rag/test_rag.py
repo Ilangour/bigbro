@@ -1,5 +1,6 @@
 """Checks the grouping into passages, the fusion of scores, the periods named in a search, the moments:
 docker compose -f infra/compose/compose.yml run --rm --no-deps rag python test_rag.py"""
+import re
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -64,8 +65,11 @@ print("ok tokens")
 
 # Phone app: turns of one speaker, cut after a minute; who the login stands for
 from app_api import owner_of, turns
-rows = [("09:00:00", "ilan", "a "), ("09:00:20", "ilan", "b"), ("09:00:30", None, "c"), ("09:00:40", "ilan", "d"), ("09:03:00", "ilan", "e")]
+rows = [(t, who, text, who) for t, who, text in [
+    ("09:00:00", "ilan", "a "), ("09:00:20", "ilan", "b"), ("09:00:30", None, "c"), ("09:00:40", "ilan", "d"), ("09:03:00", "ilan", "e")]]
 assert turns(rows) == [["09:00:00", "ilan", "a b"], ["09:00:30", None, "c"], ["09:00:40", "ilan", "d"], ["09:03:00", "ilan", "e"]]
+two = [("09:00:00", "unknown", "a", ("f", "SPEAKER_00")), ("09:00:05", "unknown", "b", ("f", "SPEAKER_01")), ("09:00:09", "unknown", "c", ("f", "SPEAKER_01"))]
+assert turns(two) == [["09:00:00", "unknown", "a"], ["09:00:05", "unknown", "b c"]]  # two people without a number: two turns
 assert owner_of("bob") == "bob" and owner_of("bigbro") != "bigbro"
 print("ok app")
 
@@ -302,9 +306,41 @@ assert cover([("9999-12-31_10-00-00", 1, None, None, "waiting")]) == {}  # a pho
 assert cover([]) == {} and cover([("memo", 1, None, None, "waiting"), (A, 1, at("08:00"), None, "quiet")]) == {}
 
 
+# One voice, one number through a day.
+from voices import day_labels
+E1, E2, E3 = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.8, 0.6, 0.0]  # E3: 0.8 with E1, 0.6 with E2
+voice = lambda file, label, first, seconds=20, e=None: (file, label, first, seconds, e)
+label_of = lambda *found: {(file, label): n for file, labels in day_labels(found).items() for label, n in labels.items()}
+got = label_of(voice("a", "SPEAKER_01", 1, e=E1), voice("a", "SPEAKER_00", 2, e=E2), voice("b", "SPEAKER_00", 900, e=E1), voice("b", "SPEAKER_01", 901, e=E2))
+assert got == {("a", "SPEAKER_01"): "SPEAKER_00", ("a", "SPEAKER_00"): "SPEAKER_01", ("b", "SPEAKER_00"): "SPEAKER_00", ("b", "SPEAKER_01"): "SPEAKER_01"}, got
+# Two voices of one part, alike: never together, not even through one of another part. In doubt, a new number.
+got = label_of(voice("a", "x", 1, e=E1), voice("a", "y", 2, e=E1), voice("b", "x", 3, e=E1), voice("c", "x", 4, e=E1), voice("c", "y", 5, e=E1))
+assert got["a", "x"] != got["a", "y"] and got["c", "x"] != got["c", "y"] and got["b", "x"] not in (got["a", "x"], got["a", "y"]), got
+got = label_of(voice("a", "x", 1, e=E1), voice("b", "x", 2, e=E1), voice("b", "y", 3, e=[0.99, 0.14, 0]))
+assert len(set(got.values())) == 3  # which of the two is it?
+# The threshold, the margin over the second candidate, the mean weighted by the seconds.
+assert len(set(label_of(voice("a", "x", 1, e=E1), voice("b", "x", 2, e=E3)).values())) == 1
+assert len(set(label_of(voice("a", "x", 1, e=E1), voice("b", "x", 2, e=[0.74, 0.6726, 0])).values())) == 2
+assert len(set(label_of(voice("a", "x", 1, e=E1), voice("a", "y", 2, e=[0.6, 0.8, 0]), voice("b", "x", 3, e=[0.9, 0.436, 0])).values())) == 3
+far = [0.8, 0, 0.6]
+assert len(set(label_of(voice("a", "x", 1, 300, E1), voice("b", "x", 2, 10, E3), voice("c", "x", 3, 20, far)).values())) == 1
+assert len(set(label_of(voice("a", "x", 1, 10, E1), voice("b", "x", 2, 300, E3), voice("c", "x", 3, 20, far)).values())) == 2
+# Too short: no number, and it links nothing. Without an embedding, or a broken one: its own number.
+got = label_of(voice("a", "x", 1, 9.9, E1), voice("b", "x", 2, 10, E1), voice("c", "x", 3, 3, E1))
+assert got == {("a", "x"): "unknown", ("b", "x"): "SPEAKER_00", ("c", "x"): "unknown"}, got
+for broken in (None, [], [float("nan")] * 3, [0, 0, 0], ["a", 1, 2], "?", [1.0, 0.0], [float("inf"), 0, 0], [[1], [2], [3]]):
+    assert len(set(label_of(voice("a", "x", 1, e=E1), voice("b", "x", 2, e=broken), voice("c", "x", 3, e=broken)).values())) >= 2, broken
+assert len(set(label_of(*(voice(f, "x", n, e=None) for n, f in enumerate("abc"))).values())) == 3
+many = label_of(*(voice(f"{n:03}", "x", n) for n in range(120)))
+assert many["099", "x"] == "SPEAKER_99" and many["119", "x"] == "SPEAKER_119" and len(set(many.values())) == 120
+assert day_labels([]) == {}
+print("ok voices of a day")
+
+
 # The answers of /days and /day, on files, with a database that only holds what they ask.
 class FakeDb:
     files, spoken, days = [], set(), []  # (name, start, seconds), names, the rows of rag.days()
+    segments = []  # (file, start, speaker, text), 20 s each
 
     def __enter__(self):
         return self
@@ -313,7 +349,19 @@ class FakeDb:
         pass
 
     def execute(self, sql, params):
-        if "FROM files" in sql:
+        if "unnest" in sql:  # voices.labels_of
+            rows = [(day, name, 0) for day in params["days"] for name, start, seconds in self.files if name.split("/")[0] == params["who"]
+                    and f"{start:%Y-%m-%d}" <= day <= f"{start + timedelta(seconds=seconds):%Y-%m-%d}"]
+        elif "GROUP BY 1, 2" in sql:
+            found = {}
+            for file, start, who, _ in self.segments:
+                if file.startswith(params["who"] + "/") and params["from"] == f"{start:%Y-%m-%d}" and re.match(params["unknown"], who or ""):
+                    found.setdefault((file, who), []).append(start)
+            rows = [(*k, min(v), 20.0 * len(v)) for k, v in found.items()]
+        elif "speaker, text, file" in sql:
+            rows = [(f"{start:%H:%M:%S}", who, text, file) for file, start, who, text in sorted(self.segments, key=lambda s: s[1])
+                    if file.startswith(params[0] + "/") and params[1] <= start < params[2]]
+        elif "FROM files" in sql:
             mine = [f for f in self.files if f[0].split("/")[0] == params["who"]]
             rows = [(*f, f[0] in self.spoken) for f in mine]
         else:
@@ -360,7 +408,8 @@ with tempfile.TemporaryDirectory() as t:
     assert d["upload_problems"] == rag.days()["upload_problems"] and "cover" not in rag.days()["days"][0]
     one_day = ask(app_api.day, date="2026-12-22")
     assert one_day["cover"] == whole and one_day["recorded_seconds"] == 2700 and one_day["unheard"] == [["08:12:00", 29]], one_day
-    assert ask(app_api.day, date="2026-12-01") == {"me": "me", "date": "2026-12-01", "turns": [], "cover": [], "recorded_seconds": 0, "unheard": []}
+    assert ask(app_api.day, date="2026-12-01") == {"me": "me", "date": "2026-12-01", "turns": [], "names": {}, "cover": [], "recorded_seconds": 0, "unheard": [], "faint": []}
+    assert one_day["faint"] == []  # none of these transcripts looked for it
     # Erased from the phone: no trace, nothing said about it.
     put("erased/me.txt", f"{A} 6.m4a\n{A} 3.m4a\n")
     assert [s for *_, s in ask(app_api.days)["days"][0]["cover"]] == ["voice", "off", "empty", "failed", "off", "voice"]
@@ -380,5 +429,42 @@ with tempfile.TemporaryDirectory() as t:
     d = ask(app_api.days, "bob")
     assert d["days"] == [] and d["upload_problems"] == [] and [x["cover"] for x in d["silent_days"]] == [[["07:00", "07:10", "quiet"]]]
     assert ask(app_api.days, "nobody")["silent_days"] == []
+
+    # The voices of a night: one person in three parts, under two labels; someone else; a word from two others; a known voice.
+    said = lambda file, start, *lines: FakeDb.segments.extend((f"me/{file}.json", start + timedelta(seconds=s), who, text) for s, who, text in lines)
+    N, nan = "2026-12-05_23-20-00", float("nan")
+    who_is = lambda **v: {label: {"name": None, "embedding": e} | ({"seconds": s} if s else {}) for label, (e, s) in v.items()}
+    read_part("me", f"{N} 1", at("23:20", "2026-12-05"), 900, True, faint=[[30, 59], [100, 104]], speakers=who_is(SPEAKER_00=(E2, 30), SPEAKER_01=(E1, 40)))
+    said(f"{N} 1", at("23:20", "2026-12-05"), (0, "SPEAKER_01", "un"), (30, "SPEAKER_00", "deux"), (60, "Mya", "trois"))
+    read_part("me", f"{N} 2", at("23:35", "2026-12-05"), 900, True, speakers=who_is(SPEAKER_00=(E1, None), SPEAKER_01=(E1, 3), SPEAKER_02=(E2, 4)), faint="?")
+    said(f"{N} 2", at("23:35", "2026-12-05"), (0, "SPEAKER_00", "quatre"), (30, "SPEAKER_01", "cinq"), (40, "SPEAKER_02", "six"), (50, None, "sept"))
+    read_part("me", f"{N} 3", at("23:50", "2026-12-05"), 900, True, faint=[[590, 640], [605, 640]], speakers=who_is(SPEAKER_00=([nan] * 3, 50), SPEAKER_03=(E1, 50)))
+    said(f"{N} 3", at("23:50", "2026-12-05"), (0, "SPEAKER_00", "huit"), (9, "SPEAKER_03", "neuf"), (700, "SPEAKER_03", "dix"))
+    evening, morning = ask(app_api.day, date="2026-12-05"), ask(app_api.day, date="2026-12-06")
+    assert [(t[1], t[2]) for t in evening["turns"]] == [("SPEAKER_00", "un"), ("SPEAKER_01", "deux"), ("Mya", "trois"), ("SPEAKER_00", "quatre"), ("unknown", "cinq"),
+        ("unknown", "six"), (None, "sept"), ("SPEAKER_02", "huit"), ("SPEAKER_00", "neuf")], evening["turns"]
+    assert [(t[1], t[2]) for t in morning["turns"]] == [("SPEAKER_00", "dix")]  # numbered again, on its own day
+    assert evening["faint"] == [["23:20:30", 29], ["23:59:50", 50]] and morning["faint"] == [["00:00:05", 35]], (evening["faint"], morning["faint"])
+
+    # The names corrected on the dashboard, each account its own.
+    assert evening["names"] == {}
+    put("inbox/me/dashboard.json", json.dumps({"names": {"mya": "Mia", "SPEAKER_00": "Paul", "vide": "", "x": 3, "Vladimir-Ange": "Jean Marc"}}))
+    evening = ask(app_api.day, date="2026-12-05")
+    assert evening["names"] == {"Mya": "Mia"} and evening["turns"][2][1] == "Mya", evening["names"]  # the label itself stays
+    heard = lambda q, who="me": (rag.owner.set(who), app_api.heard_as(q))[1]
+    assert heard("le devis de MIA") == ["mya"] and heard("jean marc") == ["Vladimir-Ange"] and heard("le mia\u0308 ?") == ["mya"]
+    assert heard("la miam") == heard("le devis") == heard("jean") == heard("") == [] and heard("mia", "bob") == []
+    # A search shows the same voices as the day.
+    p = {"start": "2026-12-05 23:20:00", "file": f"me/{N} 1.json", "speakers": ["Mya", "SPEAKER_00", "SPEAKER_01"], "text": "2026-12-05 23:20\nSPEAKER_01 : un SPEAKER_00 : x\nSPEAKER_00 : deux\nMya : trois"}
+    q = p | {"start": "2026-12-05 23:35:00", "file": f"me/{N} 2.json", "speakers": ["SPEAKER_01", "SPEAKER_02"], "text": "2026-12-05 23:35\nSPEAKER_01 : cinq\nSPEAKER_02 : six"}
+    rag.owner.set("me")
+    shown = app_api.of_the_day([p, q])
+    assert shown[0]["text"] == "2026-12-05 23:20\nSPEAKER_00 : un SPEAKER_00 : x\nSPEAKER_01 : deux\nMya : trois" and shown[0]["speakers"] == p["speakers"]
+    assert shown[1]["text"] == "2026-12-05 23:35\nunknown : cinq\nunknown : six" and shown[1]["speakers"] == []
+    for bad in ("{ cut", "[]", '{"names": ["a"]}', "{}"):
+        put("inbox/me/dashboard.json", bad)
+        assert app_api.corrections() == {}, bad
+    put("inbox/dashboard.json", '{"names": {"a": "b"}}')  # the board of the single-user login, not of those without a folder
+    assert (rag.owner.set("carl"), app_api.corrections())[1] == {}
 rag.db, rag.TRANSCRIPTS, rag.DEFAULT_OWNER = old_db, old_transcripts, old_default
-print("ok cover")
+print("ok cover, voices, names")

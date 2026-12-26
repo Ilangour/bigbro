@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyActs, fromTicks, localIso, nameAct, newActs, stateAct, toSend, unheard } from './actions.js';
+import { applyActs, editAct, fromTicks, localIso, nameAct, newActs, stateAct, toSend, unheard } from './actions.js';
 
 const task = (id, what, more) => ({ id, what, since: '2026-12-20', ...more });
 const board = (more, top) => ({
@@ -76,4 +76,64 @@ test('first launch: the ticks of the phone become acts; oldest sent first, once'
   assert.equal(first.length, 200);
   assert.equal(first[0], many.at(-1));
   assert.deepEqual(toSend(many, new Set(first.map((a) => a.id))), []); // the others once these are heard
+});
+
+// The same cases as test_dashboard.py.
+const O = 'Envoyer le devis à Mia', W = 'Envoyer le devis à Maya', spoken = (date, time) => ({ date, time, text: 'x' });
+const dated = (more) => board({ mine: [task('t1', O, { due: 'lundi', due_on: '2026-12-28', source: spoken('2026-12-23', '09:00:00'), ...more }), task('t2', 'Trier la réserve')] }, { can: ['edit'] });
+const first = (b, list = 'mine') => { const { what, was, due, due_on } = b.projects[0][list][0]; return [what, was, due, due_on]; };
+// Each step is decided on what the steps before it show, as in the app.
+const steps = (from, ...list) => list.reduce((acts, [make, h, m]) => {
+  const p = applyActs(from, acts).projects[0];
+  return [...acts, ...newActs([make(p, [...p.mine, ...p.done, ...p.refused].find((t) => t.id === 't1'))], null, at(h, m))];
+}, []);
+const words = (what) => (p, t) => editAct(p, t, what), day = (due_on) => (p, t) => editAct(p, t, t.what, due_on), to = (x) => (p, t) => stateAct(p, t, x);
+
+test('an edit: only what changed, about the words of the AI', () => {
+  const p = dated().projects[0], [t] = p.mine;
+  assert.deepEqual(editAct(p, t, `  ${W}\n `, '2026-12-28'), { set: 'edit', project: 'shop', entry: 't1', text: O, source: { date: '2026-12-23', time: '09:00:00' }, what: W });
+  assert.deepEqual([editAct(p, { ...t, what: W, was: O }, W, null).due_on, editAct(p, { ...t, what: W, was: O }, W, null).text], [null, O]);
+  assert.deepEqual([editAct(p, t, O), editAct(p, t, ' '), editAct(p, p.mine[1], 'Trier la réserve', null)], [null, null, null]);
+  assert.equal(editAct(p, { ...t, due_on: undefined }, O, null).due_on, null); // "lundi", without a day, can be removed
+  assert.equal([...editAct(p, t, '😀'.repeat(400)).what].length, 300);
+});
+
+test('a corrected task: words, date, both, no date, twice, back to the first words', () => {
+  const raw = dated(), before = JSON.stringify(raw), show = (...list) => first(applyActs(raw, steps(raw, ...list)));
+  assert.deepEqual(show([words(W), 18]), [W, O, 'lundi', '2026-12-28']);
+  assert.deepEqual(show([day('2027-01-12'), 18]), [O, undefined, undefined, '2027-01-12']);
+  assert.deepEqual(show([(p, t) => editAct(p, t, W, '2027-01-12'), 18]), [W, O, undefined, '2027-01-12']);
+  assert.deepEqual(show([day('2027-01-12'), 18], [words(W), 19]), [W, O, undefined, '2027-01-12']);
+  assert.deepEqual(show([day(null), 18]), [O, undefined, undefined, undefined]);
+  assert.deepEqual(show([words(W), 18], [(p, t) => editAct(p, t, 'Autre', '2027-01-13'), 19]), ['Autre', O, undefined, '2027-01-13']);
+  assert.deepEqual(show([words(W), 18], [words(O), 19]), [O, undefined, 'lundi', '2026-12-28']);
+  assert.equal(JSON.stringify(raw), before);
+});
+
+test('the AI hears another date after the correction: its date, the words of the person', () => {
+  const acts = steps(dated(), [words(W), 18], [day('2027-01-12'), 18, 1]);
+  const heard = (date, time) => first(applyActs(dated({ due: undefined, due_on: '2026-12-30', source: spoken(date, time) }), acts));
+  assert.deepEqual(heard('2026-12-24', '12:00:00'), [W, O, undefined, '2027-01-12']); // said before
+  assert.deepEqual(heard('2026-12-25', '09:00:00'), [W, O, undefined, '2026-12-30']);
+  const abroad = dated({ due_on: '2026-12-30', source: spoken('2026-12-25', '09:00:00') }); // the clock of the phone is behind, but it saw that date
+  assert.equal(first(applyActs(abroad, steps(abroad, [day('2027-01-15'), 18])))[3], '2027-01-15');
+});
+
+test('ticked, refused, undone, put back after a correction; heard by the PC or not', () => {
+  const raw = dated();
+  const corrected = dated({ what: W, was: O, due: undefined, due_on: '2027-01-12' }); // as the PC publishes it
+  for (const l of ['done', 'refused']) {
+    for (const [from, edits] of [[raw, [[(p, t) => editAct(p, t, W, '2027-01-12'), 18]]], [corrected, []]]) {
+      const acts = steps(from, ...edits, [to(l), 19]);
+      assert.equal(acts.at(-1).text, O);
+      assert.deepEqual(first(applyActs(from, acts), l), [W, O, undefined, '2027-01-12']);
+      assert.deepEqual(whats(applyActs(from, acts), 'mine'), ['Trier la réserve']);
+      assert.deepEqual(first(applyActs(from, steps(from, ...edits, [to(l), 19], [to('open'), 20]))), [W, O, undefined, '2027-01-12']);
+    }
+  }
+  const older = [{ ...steps(corrected, [to('done'), 19])[0], text: W }]; // kept by a version that sent the words shown
+  assert.deepEqual(whats(applyActs(corrected, older), 'mine'), ['Trier la réserve']);
+  const [rework] = steps(raw, [words(W), 18]);
+  const renumbered = board({ mine: [task('t9', 'À Mia, envoyer le devis')] }); // the ids started again
+  assert.deepEqual(first(applyActs(renumbered, [rework])), [W, 'À Mia, envoyer le devis', undefined, undefined]);
 });

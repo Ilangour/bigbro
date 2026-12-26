@@ -7,9 +7,9 @@ import { File } from 'expo-file-system';
 import { accountDir, cacheDir, partsIn, queueDir } from './account';
 import { basicAuth, dayLabel, speakerName, spoken } from './logic';
 import {
-  answerTo, asksSomething, bestLine, daysIn, locate, markedText, momentsOf, peopleIn, pieces, proofOf, questionFile, showsWho, wordsOf,
+  answerTo, asksSomething, bestLine, daysIn, locate, markedText, momentsOf, nameOf, peopleIn, pieces, proofOf, questionFile, showsWho, wordsOf,
 } from './search';
-import { bornOn, coverLabel, isAmber, lengths, missingOf, onPhone, rowsOf, seconds, stripOf, summedUpTo, talksOf } from './story';
+import { bornOn, coverLabel, isAmber, lengths, missingOf, onPhone, rowsOf, seconds, stripOf, summedUpTo, talksOf, withPhone } from './story';
 import { C, SELECTION, T } from './theme';
 
 const cached = (pairing, path) => new File(cacheDir(pairing), `api-${path.replace(/[^a-z0-9-]/g, '_')}.json`);
@@ -34,6 +34,18 @@ export async function ask(pairing, path, { keep = true } = {}) {
   }
 }
 
+const queued = (pairing) => partsIn(queueDir(pairing));
+
+// The answer of the PC, without calling lost a part that waits in the queue of this account.
+function notLost(pairing, path, data) {
+  if (!data || !/^days?\b/.test(path)) return data;
+  const names = queued(pairing); // once for the whole list
+  if (!names.length) return data;
+  if (path !== 'days') return { ...data, cover: withPhone(data.cover, names, data.date, readCache(pairing, 'days')?.upload_problems) };
+  const all = (days) => days?.map((d) => ({ ...d, cover: withPhone(d.cover, names, d.day, data.upload_problems) }));
+  return { ...data, days: all(data.days), silent_days: all(data.silent_days) };
+}
+
 // { data, error, loading, load }: the copy on the phone first, then the PC's answer.
 // The caller is mounted again when the account changes (key in App.js).
 export function useApi(pairing, path) {
@@ -49,7 +61,8 @@ export function useApi(pairing, path) {
     }
   }, [pairing, path]);
   useEffect(() => { load(); }, [load]);
-  return { ...state, load };
+  const data = useMemo(() => notLost(pairing, path, state.data), [pairing, path, state.data]);
+  return { ...state, data, load };
 }
 
 export function SearchBox({ query, setQuery, label }) {
@@ -83,7 +96,7 @@ export function Results({ pairing, query, open }) {
   const { data, error, loading } = state;
   const moments = useMemo(() => {
     if (!data) return [];
-    const words = wordsOf(data.searched ?? state.q);
+    const words = wordsOf([data.searched ?? state.q, ...(data.also ?? [])].join(' ')); // also: a name as it was heard
     return momentsOf(data).map((m) => ({ m, line: bestLine(m, words) })).filter((x) => x.line)
       .map(({ m, line }) => ({ m, line, parts: pieces(line.text, words) }));
   }, [data]);
@@ -112,7 +125,7 @@ export function Results({ pairing, query, open }) {
               </View>
             )}
           {moments.map(({ m, line, parts }) => (
-            <Moment key={m.file + m.start} m={m} line={line} parts={parts} me={data.me} open={open} />
+            <Moment key={m.file + m.start} m={m} line={line} parts={parts} me={data.me} names={data.names} open={open} />
           ))}
         </View>
       )}
@@ -120,14 +133,14 @@ export function Results({ pairing, query, open }) {
   );
 }
 
-function Moment({ m, line, parts, me, open }) {
-  const day = line.start.slice(0, 10), people = peopleIn(m.speakers, me);
+function Moment({ m, line, parts, me, names, open }) {
+  const day = line.start.slice(0, 10), people = peopleIn(m.speakers, me, names);
   return (
     <Pressable onPress={() => open({ day, from: line.start.slice(11), find: line.text })} style={({ pressed }) => [s.result, pressed && s.faded]} accessibilityRole="button">
       <Text style={s.when}>{dayLabel(day)}, {line.start.slice(11, 16)}</Text>
       {!!people && <Text style={s.meta} numberOfLines={1}>{people}</Text>}
       <Text style={s.body} numberOfLines={3}>
-        {showsWho(line.who, m.speakers) && `${speakerName(line.who, me)} : `}
+        {showsWho(line.who, m.speakers) && `${nameOf(line.who, me, names)} : `}
         {parts.map((p, i) => (p.hit ? <Text key={i} style={s.hit}>{p.text}</Text> : p.text))}
       </Text>
     </Pressable>
@@ -146,13 +159,13 @@ function PeriodDays({ pairing, period, open }) {
 const SILENT = { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' };
 
 // What was recorded, from the first to the last hour, on one line; then a sentence for each kind of missing part.
-function Cover({ cover, silent }) {
+function Cover({ cover, faint, silent }) {
   const { fontScale } = useWindowDimensions();
   const strip = useMemo(() => stripOf(cover), [cover]);
   if (!strip) return null;
   const half = 24 * fontScale;
   return (
-    <View {...(silent ? SILENT : { accessible: true, accessibilityLabel: coverLabel(cover) })} style={s.cover}>
+    <View {...(silent ? SILENT : { accessible: true, accessibilityLabel: coverLabel(cover, faint) })} style={s.cover}>
       <View style={s.strip}>
         {strip.parts.map(({ state, size }, i) => <View key={i} style={[{ flexGrow: size, flexBasis: 0 }, s[state], isAmber(state) && s.seen]} />)}
       </View>
@@ -227,7 +240,7 @@ export function Day({ pairing, date, from, find, board, open, onBack }) {
   const [place, setPlace] = useState(from ? { from, find } : null); // or { talk }; `inside`: reached from this page
   const turns = data?.turns ?? [];
   const listed = useMemo(() => readCache(pairing, 'days')?.days?.find((d) => d.day === date), [data]);
-  const waiting = useMemo(() => onPhone(partsIn(queueDir(pairing)), date), [data]);
+  const waiting = useMemo(() => (data?.cover?.length ? null : onPhone(queued(pairing), date)), [data]); // else the cover says it
   const talks = useMemo(() => talksOf(board, date), [board, date]);
   const { decided, todo } = useMemo(() => bornOn(board, date), [board, date]);
   const rows = useMemo(() => rowsOf(turns, { ...data, talks }), [data, talks]);
@@ -279,7 +292,7 @@ export function Day({ pairing, date, from, find, board, open, onBack }) {
           {place ? <Pressable onPress={() => setPlace(null)} style={s.action} accessibilityRole="button"><Text style={s.link}>Voir toute la journée</Text></Pressable> : (
             <>
               {!!facts && <Text style={s.meta}>{facts}</Text>}
-              <Cover cover={data?.cover} />
+              <Cover cover={data?.cover} faint={data?.faint} />
               {waiting && <Text style={s.amber}>{waiting}</Text>}
               {summary}
             </>
@@ -291,10 +304,10 @@ export function Day({ pairing, date, from, find, board, open, onBack }) {
       renderItem={({ item, index }) => {
         if (item.kind === 'gap') return <Text style={[isAmber(item.state) ? s.amber : s.meta, s.gap]}>{item.text}</Text>;
         if (item.kind === 'talk') return <View style={s.talk}><Text style={s.head} accessibilityRole="header">{item.talk.e.title}</Text><Text style={s.meta}>{item.talk.hours}</Text></View>;
-        const [time, who, text] = item.turn, mark = marks.find((x) => x.i === item.i);
+        const [time, who, text] = item.turn, mark = marks.find((x) => x.i === item.i), name = nameOf(who, data.me, data.names);
         return (
           <View style={[s.turn, (mark || item.i === opened) && s.opened]}>
-            <Text style={s.meta}><Text style={who === data.me ? s.me : s.who}>{speakerName(who, data.me)}</Text>  {time.slice(0, 5)}</Text>
+            <Text style={s.meta}><Text style={name === 'Toi' ? s.me : s.who}>{name}</Text>  {time.slice(0, 5)}</Text>
             <Text style={s.body} selectable>
               {mark ? <>{index < 2 ? shortened(text.slice(0, mark.a)) : text.slice(0, mark.a)}<Text style={s.mark}>{text.slice(mark.a, mark.b)}</Text>{text.slice(mark.b)}</> : text}
             </Text>
@@ -380,7 +393,7 @@ function Answer({ pairing, question, data, open }) {
           </Text>
           {sources.map(({ n, start, who, said }) => (
             <Row key={n} onPress={() => open({ day: start.slice(0, 10), from: start.slice(11), find: said })} style={s.source} accessibilityHint="Ouvre la phrase">
-              <Text style={s.meta}><Text style={s.number}>[{n}]</Text> {speakerName(who, data.me)}, {dayLabel(start.slice(0, 10)).toLowerCase()}, {start.slice(11, 16)}</Text>
+              <Text style={s.meta}><Text style={s.number}>[{n}]</Text> {nameOf(who, data.me, data.names)}, {dayLabel(start.slice(0, 10)).toLowerCase()}, {start.slice(11, 16)}</Text>
               <Text style={s.item} numberOfLines={3}>{said}</Text>
             </Row>
           ))}
@@ -425,6 +438,7 @@ const s = StyleSheet.create({
   failed: { backgroundColor: C.amber },
   empty: { backgroundColor: C.amber },
   waiting: { borderWidth: 1.5, borderColor: C.amber },
+  phone: { borderWidth: 1.5, borderColor: C.amber },
   seen: { minWidth: 4 },
   hours: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 2 },
   hour: { position: 'absolute', textAlign: 'center' },

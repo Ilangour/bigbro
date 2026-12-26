@@ -65,6 +65,7 @@ services:
       DB_PASSWORD_FILE: /run/secrets/db-password
       MCP_TOKEN_FILE: /run/secrets/mcp-token  # single-user token: DEFAULT_OWNER's
       THREADS: "${RAG_THREADS:-4}"
+      DISABLE_SAFETENSORS_CONVERSION: "true"  # else transformers downloads the model a second time (2.3 GB), never read
       DEFAULT_OWNER: "${DEFAULT_OWNER:-me}"
     volumes:
       - ${DATA_DIR:-../../data}:/data:ro

@@ -1,4 +1,4 @@
-# Full install on a fresh machine, started by hand (gh workflow run install): it downloads about 10 GB.
+# Full install on a fresh machine, started by hand (gh workflow run install): it downloads about 5 GB.
 name: install
 on: workflow_dispatch
 permissions:
@@ -36,6 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - run: for f in infra/compose/*.sh infra/dashboard/*.sh; do /bin/bash -n "$f"; done
+      - run: /bin/bash infra/compose/test_setup.sh
       - run: cd dashboard && /usr/bin/python3 test_dashboard.py
       - name: Dashboard agent
         run: |

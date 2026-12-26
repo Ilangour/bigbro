@@ -1,4 +1,10 @@
-# Sourced by setup.sh and pair.sh: finds Tailscale on Linux, macOS and Windows (from WSL).
+# Sourced by setup.sh, pair.sh and mcp-register.sh: the settings, and Tailscale on Linux, macOS and Windows (from WSL).
+# setting <name> <default>: read where docker compose reads it, from the environment, then from .env.
+setting() {
+  local value=${!1:-}
+  [ -n "$value" ] || [ ! -r .env ] || value=$(sed -n "s/^ *$1 *= *//p" .env | tail -n 1 | sed "s/ #.*//; s/[[:space:]]*\$//; s/^[\"']//; s/[\"']\$//")
+  printf %s "${value:-$2}"
+}
 for TS in tailscale /Applications/Tailscale.app/Contents/MacOS/Tailscale tailscale.exe ''; do
   [ -z "$TS" ] || ! command -v "$TS" >/dev/null || break
 done

@@ -32,7 +32,8 @@ const Step = ({ n, title, children }) => (
   </View>
 );
 
-export default function Guide({ pairing, onScan, onClose }) {
+// onStart: closed after a pairing, to record. onClose: closed without one.
+export default function Guide({ pairing, onScan, onClose, onStart }) {
   const [where, setWhere] = useState(null); // 'mine' | 'other'
   const [known] = useState(pairing); // what was paired when the guide opened
   const [state, setState] = useState(null);
@@ -41,7 +42,7 @@ export default function Guide({ pairing, onScan, onClose }) {
   const check = () => { setState({ text: 'Je vérifie la connexion avec le PC…' }); checkPc(pairing).then(setState); };
   useEffect(() => { if (paired) check(); }, [pairing]);
   useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => { if (where && !paired) setWhere(null); else onClose(); return true; });
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { if (paired) onStart(); else if (where) setWhere(null); else onClose(); return true; });
     return () => sub.remove();
   }, [where, paired]);
 
@@ -53,12 +54,13 @@ export default function Guide({ pairing, onScan, onClose }) {
           <>
             <Text style={s.title} accessibilityRole="header">{state?.ok ? 'C’est relié' : 'Dernière vérification'}</Text>
             <Text style={[s.text, state?.ok && s.ok, state?.error && s.bad]}>{state?.text}</Text>
+            {state?.ok && <Text style={s.text}>Si ton PC vient d’être installé, il finit peut-être de se préparer. Tu peux déjà enregistrer : rien ne se perd.</Text>}
             <Text style={s.text}>Compte : {accountName(pairing)}</Text>
             {state?.ok && <Text style={s.text}>Appuie sur le bouton rouge et parle une minute : ton texte arrive sur le PC quelques minutes après.</Text>}
             {state?.error && <Button label="Vérifier à nouveau" onPress={check} />}
             {state?.error && <Button quiet opens label="Ouvrir Tailscale" onPress={() => Linking.openURL(TAILSCALE)} />}
             {state?.error && <Button quiet opens label="Scanner à nouveau" onPress={onScan} />}
-            <Button quiet={!state?.ok} label={state?.ok ? 'Commencer' : 'Continuer quand même'} onPress={onClose} />
+            <Button quiet={!state?.ok} label={state?.ok ? 'Commencer' : 'Continuer quand même'} onPress={onStart} />
           </>
         ) : !where ? (
           <>
@@ -82,7 +84,7 @@ export default function Guide({ pairing, onScan, onClose }) {
               <Step n="1" title="Laisse une IA l’installer">
                 <Text style={s.muted}>Envoie ce message sur ton ordinateur, puis colle-le dans Claude Code ou une autre IA qui peut lancer des commandes. Elle installe tout et te guide.</Text>
                 <Text style={s.message} selectable>{MESSAGE}</Text>
-                <Button style={s.gap} label="Envoyer le message" onPress={() => Share.share({ message: MESSAGE })} />
+                <Button quiet opens label="Envoyer le message" onPress={() => Share.share({ message: MESSAGE })} />
                 <Button quiet opens label="Je préfère l’installer moi-même" onPress={() => Linking.openURL(`${REPO}#install`)} />
               </Step>
             ) : (
@@ -92,10 +94,10 @@ export default function Guide({ pairing, onScan, onClose }) {
             )}
             <Step n="2" title="Active Tailscale sur ce téléphone">
               <Text style={s.muted}>C’est le lien privé et chiffré avec l’ordinateur. Connecte-toi avec {where === 'mine' ? 'le même compte que sur l’ordinateur' : 'le compte qui a accepté le partage'}.</Text>
-              <Button style={s.gap} label="Installer ou ouvrir Tailscale" onPress={() => Linking.openURL(TAILSCALE)} />
+              <Button quiet opens label="Installer ou ouvrir Tailscale" onPress={() => Linking.openURL(TAILSCALE)} />
             </Step>
             <Step n="3" title="Scanne le QR code">
-              <Text style={s.muted}>{where === 'mine' ? 'Il s’affiche sur l’ordinateur à la fin de l’installation.' : 'La personne te l’a envoyé ou te le montre.'} BigBro vérifie ensuite la connexion tout seul.</Text>
+              <Text style={s.muted}>{where === 'mine' ? 'Il s’affiche sur l’ordinateur pendant l’installation.' : 'La personne te l’a envoyé ou te le montre.'} BigBro vérifie ensuite la connexion tout seul.</Text>
               <Button style={s.gap} label="Scanner" onPress={onScan} />
             </Step>
           </>

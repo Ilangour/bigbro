@@ -2,13 +2,13 @@
 // to the inbox; the last copy received stays on the phone, so it also opens without the network.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AccessibilityInfo, Animated, AppState, BackHandler, Image, Keyboard, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
+  AccessibilityInfo, Animated, AppState, BackHandler, Image, Keyboard, Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
 } from 'react-native';
 import { Directory, File } from 'expo-file-system';
 import { accountDir } from './account';
-import { applyActs, fromTicks, nameAct, newActs, stateAct, toSend, unheard } from './actions';
+import { applyActs, editAct, fromTicks, nameAct, newActs, stateAct, toSend, unheard } from './actions';
 import {
-  accountId, agenda, basicAuth, dayLabel, dueShort, matches, news, openMark, outcome, peopleOf, saidLabel, shortDate, snapshot, speakerName, timeline, uploadUrl,
+  accountId, agenda, awaitedFrom, basicAuth, dayLabel, daysTo, dueChoices, dueLabel, dueShort, matches, news, openMark, outcome, peopleOf, saidLabel, shortDate, snapshot, speakerName, timeline, typedDay, uploadUrl,
 } from './logic';
 import { Day, DayHead, Results, SearchBox, useApi } from './Days';
 import { C, HEALTH, SELECTION, T } from './theme';
@@ -79,7 +79,7 @@ export function useDashboard(pairing) {
       });
       if (r.status === 401) throw new Error('Identifiant refusé : rescanne le QR du PC.');
       if (!r.ok && r.status !== 404) throw new Error(`Le PC a répondu ${r.status}.`);
-      const text = r.ok ? await r.text() : '{"updated":"","projects":[]}'; // 404: nothing recorded yet
+      const text = r.ok ? await r.text() : '{"updated":"","projects":[],"none":true}'; // 404: nothing on the PC fills it, as far as we know
       const d = JSON.parse(text);
       boardFile(pairing).writeSync(text);
       setState((s) => (s.id === id ? { ...s, data: d, acts: unheard(d, s.acts), error: null } : s));
@@ -129,12 +129,12 @@ export function useDashboard(pairing) {
   return { data, acts, act, putBack, seen, markSeen, error, loading, load };
 }
 
-const rowKey = (p, t) => `${p.id}|${t.id ?? ''}|${t.what}`;
+const rowKey = (p, t) => `${p.id}|${t.id ?? ''}|${t.was ?? t.what}`;
 const phone = { still: false, reader: false }; // reduced motion, screen reader
 
 // A decision is saved at once, but its row stays, struck through, as long as it can be undone from the bar.
 // `fresh`: what was decided since the bar is up; those rows leave together.
-function useTicks({ act, putBack }) {
+function useTicks({ act, putBack, data }) {
   const [fresh, setFresh] = useState([]);
   const now = useRef([]); // two ticks can come before the next render
   const timer = useRef(null);
@@ -177,7 +177,13 @@ function useTicks({ act, putBack }) {
     keep([]);
     AccessibilityInfo.announceForAccessibility('Annulé.');
   };
-  return { fresh, fade, decide, undo, putBack, of: (p, t) => fresh.find((x) => x.key === rowKey(p, t))?.to };
+  // Only if the PC understands it: an older one would take the correction, say so, and lose it.
+  const correct = data?.can?.includes('edit') && ((change) => {
+    if (!act([change])) return false;
+    AccessibilityInfo.announceForAccessibility('Corrigé.');
+    return true;
+  });
+  return { fresh, fade, decide, undo, putBack, correct, of: (p, t) => fresh.find((x) => x.key === rowKey(p, t))?.to };
 }
 
 const undoLabel = (fresh) => {
@@ -228,9 +234,11 @@ function Box({ checked }) {
 
 // A task, an awaited item, a decision. First line: its text, and alone at the right when it is due. Second line: where
 // it comes from (project, `kind`), and at the right when it was said, a link to these words: two dates that never look alike.
-// The row and the link are two separate targets, side by side for a screen reader. `more`: opens the other choices.
-function Item({ text, p, kind, due, said, source, open, onPress, role = 'button', lead, checked, struck, lines, wrap, more, right, spoken, style }) {
+// The row and the link are two separate targets, side by side for a screen reader. `more`: opens the other choices;
+// `edit(close)`: what takes the place of the row to correct it.
+function Item({ text, p, kind, due, said, source, open, onPress, role = 'button', lead, checked, struck, lines, wrap, more, edit, right, spoken, style }) {
   const [choosing, setChoosing] = useState(false);
+  const [editing, setEditing] = useState(false);
   const { fontScale } = useWindowDimensions();
   const large = fontScale > 1.15; // then everything is stacked
   const whole = large || wrap; // the second line is never cut
@@ -246,6 +254,7 @@ function Item({ text, p, kind, due, said, source, open, onPress, role = 'button'
     </View>
   );
   const linked = source?.date && source?.time;
+  if (editing && edit && !struck) return edit(() => setEditing(false));
   const words = <><Image source={require('./assets/icons/quote-on.png')} style={[{ width: icon, height: icon }, middle(icon)]} tintColor={C.dim} fadeDuration={0} {...SILENT} /><Text style={s.meta}>{said}</Text></>;
   return (
     <Animated.View style={style}>
@@ -281,9 +290,50 @@ function Item({ text, p, kind, due, said, source, open, onPress, role = 'button'
           {[['done', 'C’est fait'], ['refused', 'Pas pour moi']].map(([to, label]) => (
             <Tap key={to} on onPress={() => { setChoosing(false); more(to); }} style={s.chip}><Text style={s.chipText}>{label}</Text></Tap>
           ))}
+          {edit && <Tap on onPress={() => { setChoosing(false); setEditing(true); }} style={s.chip}><Text style={s.chipText}>Corriger</Text></Tap>}
         </View>
       )}
     </Animated.View>
+  );
+}
+
+// The words and the due date of a task, in the place of its row. The fields keep the value they opened with: a value
+// sent back at each letter loses some.
+function Correct({ t, p, save, onClose }) {
+  const soon = dueChoices(), dated = daysTo(t.due_on) !== null, far = dated && !soon.some(([d]) => d === t.due_on);
+  const start = useRef({ what: t.what, other: far ? t.due_on.split('-').slice(1).reverse().join('/') : '' }).current;
+  const [typed, setTyped] = useState(start.what);
+  const [day, setDay] = useState(dated && !far ? t.due_on : t.due && !dated ? undefined : null); // undefined: the words of the PC, "mardi"
+  const [other, setOther] = useState(start.other);
+  const field = useRef(null);
+  const due = !other.trim() ? day : other === start.other ? t.due_on : typedDay(other); // the date of the field first
+  const wrong = !!other.trim() && !due;
+  const change = wrong || !typed.trim() ? null : editAct(p, t, typed, due);
+  const choose = (d) => { setDay(d); setOther(''); field.current?.clear(); };
+  const choices = [...(t.due && !dated ? [[undefined, t.due]] : []), [null, 'Sans date'], ...soon];
+  return (
+    <View style={s.correct}>
+      <TextInput defaultValue={start.what} onChangeText={setTyped} style={s.search} multiline submitBehavior="blurAndSubmit" returnKeyType="done" maxLength={300}
+        cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Ce qu’il y a à faire" />
+      <Text style={s.meta}>Pour quand ?</Text>
+      <View style={s.chips} accessibilityRole="radiogroup">
+        {choices.map(([d, label]) => {
+          const on = !other.trim() && d === day;
+          return <Tap key={String(d)} on onPress={() => choose(d)} style={[s.chip, on && s.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: on }}><Text style={[s.chipText, on && s.chipTextOn]}>{label}</Text></Tap>;
+        })}
+      </View>
+      <View style={s.otherDay}>
+        <Text style={s.meta}>Autre date</Text>
+        <TextInput ref={field} defaultValue={start.other} onChangeText={setOther} placeholder="ex. 12/01" placeholderTextColor={C.dim} selectTextOnFocus style={[s.search, s.dayField]} keyboardType="numbers-and-punctuation" maxLength={10}
+          autoCorrect={false} returnKeyType="done" cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Autre date, le jour puis le mois" />
+        <Text style={[s.meta, s.shrink, wrong && s.wrong]} accessibilityLiveRegion="polite">{due && other.trim() ? dueLabel(due) : wrong && other.trim().length > 4 ? 'Cette date n’existe pas.' : ''}</Text>
+      </View>
+      <View style={s.line}>
+        <Pressable disabled={!change} onPress={() => { Keyboard.dismiss(); if (save(change)) onClose(); }} style={({ pressed }) => [s.save, pressed && s.primaryOn, !change && s.saveOff]}
+          accessibilityRole="button" accessibilityState={{ disabled: !change }}><Text style={[s.primaryText, !change && s.off]}>Enregistrer</Text></Pressable>
+        <TextButton label="Annuler" onPress={() => { Keyboard.dismiss(); onClose(); }} style={s.cancel} />
+      </View>
+    </View>
   );
 }
 
@@ -294,9 +344,9 @@ function Task({ t, p, ticks, open, within, today, face }) {
   return (
     <Item text={t.what} p={within ? undefined : p} due={today && !due?.late ? null : due} said={saidLabel(t)} source={t.source} open={open}
       lead={awaited ? face && <View style={s.face}><Avatar name={t.from} size={24} /></View> : <Box checked={to === 'done'} />}
-      kind={awaited && face ? t.from : undefined} spoken={today && !due?.late ? 'aujourd’hui' : undefined}
+      kind={awaited && face ? awaitedFrom(t) : undefined} spoken={today && !due?.late ? 'aujourd’hui' : undefined}
       role={awaited ? undefined : 'checkbox'} checked={to === 'done'} struck={!!to} onPress={awaited ? undefined : () => ticks.decide(p, t, 'done')}
-      more={(choice) => ticks.decide(p, t, choice)} style={to && { opacity: ticks.fade }} />
+      more={(choice) => ticks.decide(p, t, choice)} edit={ticks.correct ? (close) => <Correct t={t} p={p} save={ticks.correct} onClose={close} /> : undefined} style={to && { opacity: ticks.fade }} />
   );
 }
 
@@ -304,25 +354,27 @@ const PutBack = ({ p, t, ticks }) => (
   <TextButton label="Remettre" onPress={() => ticks.putBack(p, t)} style={s.putBack} accessibilityLabel={`Remettre ${t.what}`} />
 );
 
-// What left the lists, done or refused. items: [{ t, p }], the latest first
-function Gone({ items, label, verb, ticks, within }) {
+// What left the lists, done or refused. items: [{ t, p }], the latest first; `older`: how many the PC keeps to itself
+function Gone({ items, older, label, verb, ticks, within }) {
   const [shown, setShown] = useState(false);
   if (!items.length) return null;
   return (
     <>
-      <TextButton label={`${shown ? 'Masquer' : 'Voir'} ${label} (${items.length})`} onPress={() => setShown(!shown)} accessibilityState={{ expanded: shown }} />
+      <TextButton label={`${shown ? 'Masquer' : 'Voir'} ${label} (${items.length + older})`} onPress={() => setShown(!shown)} accessibilityState={{ expanded: shown }} />
       {shown && items.map(({ t, p }, i) => ( // the finished tasks of older PCs have only a text and a date: they stay
         <Item key={rowKey(p, t) + i} text={t.what} struck p={within ? undefined : p} kind={saidLabel({ date: t.date }, verb)}
           right={t.since && <PutBack p={p} t={t} ticks={ticks} />} />
       ))}
+      {shown && older > 0 && <Text style={[s.meta, s.rest]}>Les plus anciens restent sur ton PC.</Text>}
     </>
   );
 }
 const goneOf = (projects, list) => projects.flatMap((p) => p[list].map((t) => ({ t, p }))).sort((a, b) => (b.t.at ?? b.t.date).localeCompare(a.t.at ?? a.t.date));
+const olderOf = (projects, list) => projects.reduce((n, p) => n + (p.older?.[list] ?? 0), 0);
 const GoneLists = ({ projects, ticks, within }) => (
   <>
-    <Gone items={goneOf(projects, 'done')} label="ce qui est fini" verb="fini" ticks={ticks} within={within} />
-    <Gone items={goneOf(projects, 'refused')} label="ce qui est écarté" verb="écarté" ticks={ticks} within={within} />
+    <Gone items={goneOf(projects, 'done')} older={olderOf(projects, 'done')} label="ce qui est fini" verb="fini" ticks={ticks} within={within} />
+    <Gone items={goneOf(projects, 'refused')} older={olderOf(projects, 'refused')} label="ce qui est écarté" verb="écarté" ticks={ticks} within={within} />
   </>
 );
 
@@ -363,7 +415,13 @@ const Heading = ({ children, count }) => (
   <Text style={s.heading} accessibilityRole="header">{children}{count != null && <Text style={s.count}>  {count}</Text>}</Text>
 );
 
-const NOTHING = 'Rien encore. Enregistre ta journée : cette page se remplit toute seule, au fil des discussions.';
+const HELP = 'https://github.com/Ilangour/bigbro#live-dashboard';
+const Nothing = ({ data }) => (data.none ? (
+  <View style={s.welcome}>
+    <Text style={s.lead}>Tes textes arrivent dans Journées. Les projets et les tâches demandent une étape de plus sur ton PC.</Text>
+    <Pressable onPress={() => Linking.openURL(HELP).catch(() => {})} style={({ pressed }) => [s.primary, pressed && s.primaryOn]} accessibilityRole="link"><Text style={s.primaryText}>Voir comment faire</Text></Pressable>
+  </View>
+) : <Text style={s.empty}>Rien encore. Enregistre ta journée : cette page se remplit toute seule, au fil des discussions.</Text>);
 
 // What matters in the morning, above the projects: what is due, and what is new since "Tout est vu".
 function Morning({ data, seen, markSeen, ticks, open }) {
@@ -401,7 +459,7 @@ function Morning({ data, seen, markSeen, ticks, open }) {
 }
 
 function Projects({ data, ticks, query, open }) {
-  if (!data.projects.length) return <Text style={s.empty}>{NOTHING}</Text>;
+  if (!data.projects.length) return <Nothing data={data} />;
   const shown = data.projects.filter((p) => matches(p, query));
   if (!shown.length) return <Text style={s.empty}>Aucun projet ne correspond à « {query} ».</Text>;
   return shown.map((p) => {
@@ -466,7 +524,7 @@ function Project({ p, ticks, reading }) {
 }
 
 function Todo({ data, ticks, open }) {
-  if (!data.projects.length) return <Text style={s.empty}>{NOTHING}</Text>;
+  if (!data.projects.length) return <Nothing data={data} />;
   const sections = agenda(data.projects, () => true);
   return (
     <>
@@ -515,7 +573,7 @@ function Days({ data, api, pairing, query, setQuery, reading }) {
   );
 }
 
-const People = ({ data, open }) => !data.projects.length ? <Text style={s.empty}>{NOTHING}</Text> : peopleOf(data.projects).map((x) => (
+const People = ({ data, open }) => !data.projects.length ? <Nothing data={data} /> : peopleOf(data.projects).map((x) => (
   <Tap key={x.name} onPress={() => open({ person: x.name })} style={s.person}>
     <Avatar name={x.name} size={40} />
     <View style={s.flex}><Text style={s.strong}>{x.name}</Text><Text style={s.meta} numberOfLines={1}>{x.projects.map((p) => p.name).join(', ')}</Text></View>
@@ -636,6 +694,24 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
     places.set(at.current.place, y);
     if (Math.abs(y - wanted.current) < 1) wanted.current = null;
   };
+  // Android draws the keyboard over the page (iOS: automaticallyAdjustKeyboardInsets): makes room under it, and brings
+  // a field it would hide near the top, with what follows it.
+  const [covered, setCovered] = useState(0);
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    const subs = [
+      Keyboard.addListener('keyboardDidShow', ({ endCoordinates: { height, screenY } }) => {
+        setCovered(height);
+        TextInput.State.currentlyFocusedInput()?.measureInWindow((x, y, w, h) => {
+          if (y + h < screenY - 24) return;
+          wanted.current = (places.get(at.current.place) ?? 0) + y - 120;
+          scroll.current?.scrollTo({ y: wanted.current }); // and again once the page has grown
+        });
+      }),
+      Keyboard.addListener('keyboardDidHide', () => setCovered(0)),
+    ];
+    return () => subs.forEach((x) => x.remove());
+  }, []);
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (!trail.length) return false;
@@ -652,7 +728,7 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
 
   return (
     <View style={s.flex}>
-      <ScrollView ref={scroll} style={s.flex} contentContainerStyle={[s.content, page && s.page]} keyboardShouldPersistTaps="handled"
+      <ScrollView ref={scroll} style={s.flex} contentContainerStyle={[s.content, page && s.page, covered > 0 && { paddingBottom: covered + 24 }]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
         onScroll={onScroll} onMomentumScrollEnd={onScroll} scrollEventThrottle={16} onContentSizeChange={onGrown} onScrollBeginDrag={() => { wanted.current = null; }}
         accessibilityElementsHidden={!!day} importantForAccessibility={day ? 'no-hide-descendants' : 'auto'}
         refreshControl={<RefreshControl refreshing={(loading && !!data) || (pulled && api.loading)} onRefresh={() => { setPulled(true); load(); api.load(); }} tintColor={C.dim} colors={[C.text]} progressBackgroundColor={C.raised} />}>
@@ -681,8 +757,8 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
           <>
             {tab === 'projects' && (
               <>
-                <TextInput value={query} onChangeText={setQuery} placeholder="Chercher un projet, une personne, un mot"
-                  placeholderTextColor={C.dim} style={s.search} clearButtonMode="while-editing" autoCorrect={false} cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Chercher" />
+                {data.projects.length > 0 && <TextInput value={query} onChangeText={setQuery} placeholder="Chercher un projet, une personne, un mot"
+                  placeholderTextColor={C.dim} style={s.search} clearButtonMode="while-editing" autoCorrect={false} cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Chercher" />}
                 {!query.trim() && <Morning data={data} seen={seen} markSeen={markSeen} ticks={ticks} open={open} />}
                 <Projects data={data} ticks={ticks} query={query} open={open} />
                 {!!data.updated && <Text style={s.updated}>À jour des discussions du {shortDate(data.updated.slice(0, 10))}, {data.updated.slice(11, 16)}</Text>}
@@ -760,9 +836,9 @@ const s = StyleSheet.create({
   putBack: { marginTop: -10 },
   more: { width: 44, height: 44, marginTop: -8, marginLeft: -12, marginRight: -20, paddingTop: 11, alignItems: 'center', gap: 3, borderRadius: 8 },
   moreOn: { backgroundColor: C.raised },
-  moreDot: { width: 3, height: 3, borderRadius: 1.5, backgroundColor: C.dim },
+  moreDot: { width: 4.5, height: 4.5, borderRadius: 2.25, backgroundColor: C.soft },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginLeft: 34, paddingBottom: 12 },
-  correct: { gap: 12, marginBottom: 12 },
+  correct: { gap: 12, marginVertical: 12 },
   box: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: C.box, alignItems: 'center', justifyContent: 'center' },
   boxOn: { backgroundColor: C.text, borderColor: C.text },
   tick: { color: C.bg, fontSize: 14, fontWeight: '700', lineHeight: 17 },
@@ -771,6 +847,14 @@ const s = StyleSheet.create({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 16, borderRadius: 22, backgroundColor: C.raised },
   chipText: { ...T.small, color: C.soft },
+  chipOn: { backgroundColor: C.line3 },
+  chipTextOn: { color: C.text, fontWeight: '600' },
+  otherDay: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
+  dayField: { minWidth: 112 },
+  wrong: { color: C.amber },
+  save: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 20, borderRadius: 12, backgroundColor: C.text },
+  saveOff: { backgroundColor: C.raised },
+  cancel: { paddingHorizontal: 12 },
   day: { ...T.small, color: C.dim, fontWeight: '500', marginTop: 16, marginBottom: 4 },
   episode: { flexDirection: 'row', gap: 12, paddingVertical: 8 },
   time: { fontVariant: ['tabular-nums'] },

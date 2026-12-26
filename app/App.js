@@ -1,18 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Alert, AppState, Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import {
-  AudioQuality, IOSOutputFormat, requestNotificationPermissionsAsync, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder,
+  AudioModule, AudioQuality, IOSOutputFormat, requestNotificationPermissionsAsync, requestRecordingPermissionsAsync, setAudioModeAsync,
 } from 'expo-audio';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import { adopt, dropSharedCopies, eraseDir, partsIn, queueDir, recover, runningFile } from './account';
+import { accountDir, adopt, dropSharedCopies, eraseDir, partsIn, queueDir, recover, runningFile } from './account';
 import {
   accountId, accountName, basicAuth, msUntilPartEnd, parsePairing, PART_S, partName, partsToErase, recordingPrefix, sendAll, uploadUrl,
 } from './logic';
-import { cutAt, decide, hhmm, resumedText } from './recording';
+import { clockMoved, cutAt, decide, hhmm, nearlyFull, resumedText } from './recording';
+import { firstText, follows, onSent } from './firstday';
 import Dashboard, { useDashboard } from './Dashboard';
+import { ask } from './Days';
 import Guide from './Guide';
 import Ai from './Ai';
 import Profile from './Profile';
@@ -27,6 +29,7 @@ const OPTIONS = {
 };
 const RETRY_MS = 2 * 60 * 1000;
 const WATCH_MS = 5000;
+const FIRST_MS = 15000;
 
 // Finished parts wait in the queue of their account until the PC confirms it has them; a file there = not sent yet.
 const queued = (p) => partsIn(queueDir(p));
@@ -40,44 +43,95 @@ const NOTIFIED = new File(Paths.document, 'notification-asked.txt');
 
 const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 
+// What records lives as long as the app, not as its screen: on Android, Back, a swipe in the recent apps or another
+// text size closes the screen while the recording goes on. The next screen, which may open before the last one is
+// gone, takes it over: nothing here is emptied when a screen closes.
+// null: stopped. { prefix, startMs, clock, part, queue, account }: recording. { since }: interrupted, the microphone
+// is off but the person did not stop: it is started again as soon as possible.
+const rec = { current: null };
+const pairingRef = { current: null };
+const authRefused = { current: false };
+const uploading = { current: false };
+const again = { current: false }; // upload() was called while it was running
+const recent = { current: [] }; // parts finished lately, for eraseRecent: { name, queue, account, startMs, endMs }
+const partStartedMs = { current: 0 };
+const endExpected = { current: false }; // the recorder stops itself at the end of each part
+const endsAt = { current: 0 }; // when, on a clock that never jumps (performance.now)
+const offSeen = { current: false }; // the last check found the microphone off
+const chain = { current: Promise.resolve() }; // recorder operations, one at a time
+const onStatus = { current: null };
+
+const readClock = () => ({ wall: Date.now(), steady: performance.now(), offset: new Date().getTimezoneOffset() });
+const serial = (fn) => (chain.current = chain.current.then(fn, fn));
+const recordingName = () => rec.current?.prefix && partName(rec.current.prefix, rec.current.part);
+
+// One recorder, never released. Made at the first use, never while a screen is drawn: Android may not know its activity yet.
+let made = null;
+const theRecorder = () => {
+  if (!made) {
+    made = new AudioModule.AudioRecorder({ ...OPTIONS, ...OPTIONS[Platform.OS] });
+    made.addListener('recordingStatusUpdate', (st) => onStatus.current?.(st));
+  }
+  return made;
+};
+
+// What any open screen shows of all this. recording: copy of rec.current. first: see firstday.js.
+let shown = { recording: null, waiting: [], sending: false, sent: [], errors: {}, notice: null, full: false, first: null };
+const screens = new Set();
+const onShow = (f) => { screens.add(f); return () => screens.delete(f); };
+const show = (change) => { shown = { ...shown, ...change }; screens.forEach((f) => f()); };
+const setNotice = (notice) => show({ notice });
+const isFull = () => { try { return nearlyFull(Paths.availableDiskSpace); } catch { return false; } };
+const refresh = () => show({ waiting: queued(pairingRef.current), recording: rec.current && { ...rec.current }, full: isFull() });
+
+// Kept in the folder of the account: the first text is followed across launches, and told only once.
+const firstFile = (p) => new File(accountDir(p), 'first-text.json');
+const readFirst = (p) => { try { const f = firstFile(p); return f.exists ? JSON.parse(f.textSync()) : null; } catch { return null; } };
+const keepFirst = (p, first) => {
+  try { firstFile(p).writeSync(JSON.stringify(first)); } catch { /* phone full: the sending goes on */ }
+  if (accountKey(p) === accountKey(pairingRef.current)) show({ first });
+};
+
+// Asks the PC what became of the last part sent, until this account has a text.
+function useFirstText(pairing, part) {
+  useEffect(() => { show({ first: pairing && readFirst(pairing) }); }, [pairing]);
+  useEffect(() => {
+    if (!pairing || !follows(readFirst(pairing))) return undefined;
+    let current = true, timer = null, looked = false;
+    const look = async () => {
+      if (AppState.currentState !== 'active') return;
+      try {
+        const answer = await ask(pairing, 'days');
+        if (!current) return;
+        let first = firstText(answer, readFirst(pairing));
+        // Nothing is read that fast: it is about a trial made in the same minute.
+        if (first.state === 'silent' && !looked) first = { ...first, state: 'writing' };
+        looked = true;
+        keepFirst(pairing, first);
+        if (!follows(first)) clearInterval(timer);
+      } catch { /* PC unreachable: at the next look */ }
+    };
+    timer = setInterval(look, FIRST_MS);
+    look();
+    return () => { current = false; clearInterval(timer); };
+  }, [pairing, part]);
+}
+
 export default function App() {
-  // The listener is wired once by the hook: it forwards to the current handler.
-  const onStatus = useRef(null);
-  const recorder = useAudioRecorder(OPTIONS, (st) => onStatus.current?.(st));
-  const [pairing, setPairing] = useState(null);
+  const { recording, waiting, sending, sent, errors, notice, full, first } = useSyncExternalStore(onShow, () => shown);
+  const [pairing, setPairing] = useState(pairingRef.current);
   const [scanning, setScanning] = useState(false);
   const [ai, setAi] = useState(false); // "Mon IA" is open
   const [profile, setProfile] = useState(false);
   const [guide, setGuide] = useState(false); // first launch, or "Relier un PC"
-  const [recording, setRecording] = useState(null); // copy of rec.current
-  const [waiting, setWaiting] = useState([]);
-  const [sending, setSending] = useState(false);
-  const [sent, setSent] = useState([]);
-  const [errors, setErrors] = useState({});
-  const [notice, setNotice] = useState(null);
   const [now, setNow] = useState(Date.now());
-  const [tab, setTab] = useState('projects');
+  const [tab, setTab] = useState(rec.current ? 'record' : 'projects');
   const [trail, setTrail] = useState([]); // pages opened inside the tab
   const store = useDashboard(pairing);
+  useFirstText(pairing, first?.part);
+  useEffect(() => { if (first?.state === 'ready' && tab === 'activity' && trail.some((x) => x.day)) keepFirst(pairing, { state: 'seen' }); }, [first, tab, trail]);
 
-  // Refs: read by callbacks, which would otherwise see the state of when they were created.
-  // null: stopped. { prefix, startMs, part, queue, account }: recording. { since }: interrupted, the microphone
-  // is off but the person did not stop: it is started again as soon as possible.
-  const rec = useRef(null);
-  const pairingRef = useRef(null);
-  const authRefused = useRef(false);
-  const uploading = useRef(false);
-  const again = useRef(false); // upload() was called while it was running
-  const recent = useRef([]); // parts finished lately, for eraseRecent: { name, queue, account, startMs, endMs }
-  const partStartedMs = useRef(0);
-  const endExpected = useRef(false); // the recorder stops itself at the end of each part
-  const endsAt = useRef(0); // when, on a clock that never jumps (performance.now)
-  const offSeen = useRef(false); // the last check found the microphone off
   const checking = useRef(false);
-  const chain = useRef(Promise.resolve()); // recorder operations, one at a time
-
-  const serial = (fn) => (chain.current = chain.current.then(fn, fn));
-  const refresh = () => { setWaiting(queued(pairingRef.current)); setRecording(rec.current && { ...rec.current }); };
 
   const upload = useCallback(async () => {
     const p = pairingRef.current;
@@ -87,7 +141,7 @@ export default function App() {
     const erasures = eraseDir(p).list();
     if (!names.length && !erasures.length) return;
     uploading.current = true;
-    setSending(names.length > 0);
+    show({ sending: names.length > 0 });
     try {
       const auth = basicAuth(p.user, p.password);
       for (const f of erasures) {
@@ -103,13 +157,14 @@ export default function App() {
         sessionType: rec.current && !rec.current.since ? 'foreground' : 'background',
       })).status);
       r.sent.map((name) => new File(queue, name)).forEach((f) => f.exists && f.delete()); // may have been erased meanwhile
-      if (pairingRef.current !== p) return; // the account changed meanwhile: this is not its list
-      setSent((s) => [...r.sent.reverse(), ...s].slice(0, 30));
-      setErrors(r.failed);
+      if (r.sent.length) keepFirst(p, onSent(readFirst(p), names[0], r.sent.at(-1)));
+      if (accountKey(pairingRef.current) === accountKey(p)) show({ sent: [...r.sent.reverse(), ...shown.sent].slice(0, 30) });
+      if (pairingRef.current !== p) return; // paired again meanwhile: these errors are not its own
+      show({ errors: r.failed });
       authRefused.current = r.stopped;
     } finally {
       uploading.current = false;
-      setSending(false);
+      show({ sending: false });
       refresh();
       if (again.current || pairingRef.current !== p) { again.current = false; upload(); }
     }
@@ -134,7 +189,7 @@ export default function App() {
   // Stops the current part early (Arrêter, interruption) and queues it.
   const finishPart = async (endMs) => {
     endExpected.current = false;
-    try { await recorder.stop(); } catch { /* already stopped */ }
+    try { await theRecorder().stop(); } catch { /* already stopped */ }
     await savePart(endMs);
   };
 
@@ -144,17 +199,17 @@ export default function App() {
   const startPart = async () => {
     const r = rec.current;
     try {
-      // The options replace those of the hook, on both systems: all of them are needed.
-      await recorder.prepareToRecordAsync({ ...OPTIONS, directory: 'document', fileName: `${r.prefix} ${r.part}` });
+      // The options replace those of theRecorder(), on both systems: all of them are needed.
+      await theRecorder().prepareToRecordAsync({ ...OPTIONS, directory: 'document', fileName: `${r.prefix} ${r.part}` });
       const ms = msUntilPartEnd(r.startMs, r.part, Date.now());
-      recorder.record({ forDuration: ms / 1000 });
-      if (!recorder.isRecording) throw new Error('le micro n’est pas disponible'); // iOS refuses without an error
+      theRecorder().record({ forDuration: ms / 1000 });
+      if (!theRecorder().isRecording) throw new Error('le micro n’est pas disponible'); // iOS refuses without an error
       endsAt.current = performance.now() + ms;
       partStartedMs.current = Date.now();
       endExpected.current = true;
       offSeen.current = false;
     } catch (e) {
-      try { await recorder.stop(); } catch { /* not started */ } // else Android refuses to prepare it again
+      try { await theRecorder().stop(); } catch { /* not started */ } // else Android refuses to prepare it again
       const f = runningFile(partName(r.prefix, r.part));
       if (f.exists) f.delete(); // nothing was recorded in it
       throw e;
@@ -164,7 +219,7 @@ export default function App() {
   // New recording = new start time and part 1: the transcriber dates parts from that time.
   const startRecording = async () => {
     const start = new Date(), before = rec.current;
-    rec.current = { prefix: recordingPrefix(start), startMs: start.getTime(), part: 1, queue: queueDir(pairingRef.current), account: accountKey(pairingRef.current) };
+    rec.current = { prefix: recordingPrefix(start), startMs: start.getTime(), clock: readClock(), part: 1, queue: queueDir(pairingRef.current), account: accountKey(pairingRef.current) };
     try { await startPart(); } catch (e) { rec.current = before; throw e; }
     setNotice(null);
     refresh();
@@ -172,7 +227,7 @@ export default function App() {
 
   // The microphone went off (phone call, Siri, another app, error): saves the part, then tries to go on.
   const interrupt = async () => {
-    const since = cutAt(partStartedMs.current, recorder.getStatus().durationMillis, Date.now());
+    const since = cutAt(partStartedMs.current, theRecorder().getStatus().durationMillis, Date.now());
     await finishPart(since);
     rec.current = { since };
     setNotice(null);
@@ -192,7 +247,7 @@ export default function App() {
   // Native events still reach JS in the background: the next part starts from here.
   onStatus.current = (st) => {
     if (!st.isFinished || !endExpected.current) return;
-    if (st.url && st.url !== recorder.uri) return; // late news of a part already dealt with
+    if (st.url && st.url !== theRecorder().uri) return; // late news of a part already dealt with
     endExpected.current = false;
     const r = rec.current;
     const todo = decide({ state: 'recording', status: st, endsAt: endsAt.current, now: performance.now(), platform: Platform.OS });
@@ -205,8 +260,9 @@ export default function App() {
         setNotice('Arrêté depuis la notification.');
       }
       if (todo === 'next') {
-        r.part += 1;
-        try { await startPart(); } catch { rec.current = { since: Date.now() }; setNotice(null); }
+        const moved = clockMoved(r.clock, readClock());
+        if (!moved) r.part += 1;
+        try { await (moved ? startRecording() : startPart()); } catch { rec.current = { since: Date.now() }; setNotice(null); }
       }
       refresh();
       upload();
@@ -219,7 +275,7 @@ export default function App() {
     const { names } = partsToErase(mine(), Date.now());
     if (recording) {
       endExpected.current = false;
-      try { await recorder.stop(); } catch { /* already stopped */ }
+      try { await theRecorder().stop(); } catch { /* already stopped */ }
       const f = runningFile(partName(rec.current.prefix, rec.current.part));
       if (f.exists) f.delete();
       rec.current = { since: Date.now() };
@@ -228,7 +284,10 @@ export default function App() {
     recent.current = recent.current.filter((x) => !names.includes(x.name));
     // Even for a part not sent yet: its upload may be under way.
     if (names.length && pairingRef.current) new File(eraseDir(pairingRef.current), `erase-${Date.now()}.json`).writeSync(JSON.stringify({ names }));
-    setSent((x) => x.filter((n) => !names.includes(n)));
+    show({ sent: shown.sent.filter((n) => !names.includes(n)) });
+    const { first } = shown; // nothing to wait for any more, or an earlier part
+    if (names.includes(first?.since)) keepFirst(pairingRef.current, null);
+    else if (names.includes(first?.part)) keepFirst(pairingRef.current, { ...first, state: 'unknown', part: shown.sent[0] ?? first.since });
     if (recording) try { await startRecording(); } catch { /* interrupted: at the next check */ }
     refresh();
     setNotice(rec.current && !rec.current.since ? 'Effacé. L’enregistrement continue.' : 'Effacé.');
@@ -261,7 +320,16 @@ export default function App() {
     NOTIFIED.writeSync('1');
   };
 
-  const toggleRecording = () => serial(async () => {
+  const mayRecord = async () => {
+    const perm = await requestRecordingPermissionsAsync();
+    if (perm.granted) await askNotification();
+    else Alert.alert('Micro refusé', "Autorise le micro pour BigBro dans Réglages pour pouvoir enregistrer.");
+    return perm.granted;
+  };
+
+  // The questions come before the chain: when their screen is closed they never get an answer, and would block it for good.
+  const toggleRecording = (stopping = !!rec.current) => Promise.resolve(stopping || mayRecord()).then((ok) => ok && serial(async () => {
+    if (stopping && !rec.current) return; // just stopped from the notification: never started again
     if (rec.current) {
       if (!rec.current.since) await finishPart();
       rec.current = null;
@@ -270,12 +338,6 @@ export default function App() {
       upload();
       return;
     }
-    const perm = await requestRecordingPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert('Micro refusé', "Autorise le micro pour BigBro dans Réglages pour pouvoir enregistrer.");
-      return;
-    }
-    await askNotification();
     await setAudioModeAsync({
       allowsRecording: true, allowsBackgroundRecording: true, shouldPlayInBackground: true,
       // iOS lets an app start the microphone again from the background only if it mixes with the others.
@@ -288,7 +350,7 @@ export default function App() {
       refresh();
       Alert.alert("Impossible d'enregistrer", String(e?.message ?? e));
     }
-  }).catch((e) => setNotice(`Erreur : ${e?.message ?? e}`));
+  })).catch((e) => setNotice(`Erreur : ${e?.message ?? e}`));
 
   // Every 5 s, and when the app comes back to the screen: is the microphone still on? If not, retries for as
   // long as the person does not stop.
@@ -298,7 +360,7 @@ export default function App() {
     serial(async () => {
       const r = rec.current;
       if (r && !r.since && (!endExpected.current || justStarted())) return; // just started, or its end is being dealt with
-      const todo = decide({ state: !r ? 'stopped' : r.since ? 'interrupted' : 'recording', status: { isRecording: recorder.isRecording } });
+      const todo = decide({ state: !r ? 'stopped' : r.since ? 'interrupted' : 'recording', status: { isRecording: theRecorder().isRecording } });
       if (todo === 'retry') await resume();
       if (todo !== 'interrupted') return;
       // The event of a normal end, or of Stop in the notification, may be on its way: look again.
@@ -311,21 +373,24 @@ export default function App() {
 
   useEffect(() => {
     refresh();
+    authRefused.current = false; // a refusal may have been temporary: asked again each time the app is opened
     // In the chain of the recorder: nothing is recorded before the parts left by the last time are safe.
     const ready = serial(async () => {
-      const v = await SecureStore.getItemAsync('pairing');
-      pairingRef.current = v ? JSON.parse(v) : null;
+      if (!pairingRef.current) pairingRef.current = JSON.parse(await SecureStore.getItemAsync('pairing')); // else known since the last screen
       try {
-        const n = recover(pairingRef.current);
+        const n = recover(pairingRef.current, recordingName());
         if (n) { setTab('record'); setNotice(n > 1 ? `${n} parties interrompues ont été récupérées.` : 'Une partie interrompue a été récupérée.'); }
       } catch { /* they stay there: at the next launch */ }
-      if (!v) { setGuide(true); refresh(); return; }
+      if (!pairingRef.current) { setGuide(!rec.current); refresh(); return; }
       dropSharedCopies();
       adopt(pairingRef.current);
+      const awaited = readFirst(pairingRef.current);
+      if (follows(awaited) || awaited?.state === 'ready') setTab('record'); // where the first text is told
       setPairing(pairingRef.current);
       refresh();
       upload();
     }).catch((e) => setNotice(`Erreur : ${e?.message ?? e}`));
+    watch(); // something may be recording already
     const retry = setInterval(upload, RETRY_MS);
     const watcher = setInterval(watch, WATCH_MS);
     const tick = setInterval(() => setNow(Date.now()), 1000);
@@ -364,26 +429,26 @@ export default function App() {
     if (rec.current && accountId(p) !== (pairingRef.current && accountId(pairingRef.current))) return; // started meanwhile
     const same = pairingRef.current && accountId(p) === accountId(pairingRef.current);
     // A part that could not reach its queue must not go to the next account.
-    if (!same) try { recover(pairingRef.current); } catch { Alert.alert('Compte inchangé', 'Une partie enregistrée n’a pas pu être rangée. Ferme l’appli, rouvre-la, puis réessaie.'); return; }
+    if (!same) try { recover(pairingRef.current, recordingName()); } catch { Alert.alert('Compte inchangé', 'Une partie enregistrée n’a pas pu être rangée. Ferme l’appli, rouvre-la, puis réessaie.'); return; }
     await SecureStore.setItemAsync('pairing', JSON.stringify(p));
     pairingRef.current = p;
     authRefused.current = false;
     adopt(p);
     setPairing(p);
-    if (!same) { setSent([]); setTrail([]); setAi(false); }
-    setErrors({});
+    if (!same) { show({ sent: [] }); setTrail([]); setAi(false); }
+    show({ errors: {} });
     refresh();
     upload();
   };
 
   if (scanning) return <Scanner onPaired={onPaired} onCancel={() => setScanning(false)} />;
-  if (guide) return <Guide pairing={pairing} onScan={() => setScanning(true)} onClose={() => setGuide(false)} />;
+  if (guide) return <Guide pairing={pairing} onScan={() => setScanning(true)} onClose={() => setGuide(false)} onStart={() => { setGuide(false); setProfile(false); setTab('record'); setTrail([]); }} />;
 
-  if (ai && pairing) return <Ai pairing={pairing} state={store.data?.ai} onClose={() => { setAi(false); store.load(true); }} onSent={() => store.load(true)} />;
+  if (ai && pairing) return <Ai pairing={pairing} filled={!!(store.data?.ai || store.data?.can)} state={store.data?.ai} onClose={() => { setAi(false); store.load(true); }} onSent={() => store.load(true)} />;
   if (profile) return <Profile pairing={pairing} ai={store.data?.ai} onClose={() => setProfile(false)} onPair={() => setGuide(true)} onAi={() => setAi(true)} />;
 
   const cut = recording?.since;
-  const elapsed = recording && !cut && mmss(now - recording.startMs);
+  const elapsed = recording && !cut && mmss(Math.max(0, now - recording.startMs)); // the clock may be set back
   const erasable = elapsed || partsToErase(mine(), now).names.length > 0;
   const problems = [...new Set(waiting.map((n) => errors[n]).filter(Boolean))]; // the same one for every part when the PC is off
   const go = (t) => { setTab(t); setTrail([]); };
@@ -411,14 +476,19 @@ export default function App() {
             </Press>
             <Text style={s.hint}>{cut
               ? 'BigBro réessaie. Garde l’appli ouverte pour reprendre plus vite.'
-              : recording ? `Partie ${recording.part} en cours. Tu peux verrouiller l'écran.`
+              : recording ? `Partie ${recording.part} en cours. ${GO_ON}`
               : "Envoyé à ton PC toutes les 15 minutes, même écran verrouillé."}</Text>
+            {full && <Text style={[s.notice, s.centered]}>Presque plus de place sur ce téléphone.</Text>}
           </View>
           {erasable && <Button quiet erase label="Effacer les 15 dernières minutes" onPress={onErasePress} style={s.center} />}
           {notice && <Text style={s.notice}>{notice}</Text>}
 
           <Text style={s.section}>Envois</Text>
           {waiting.length === 0 && <Text style={[s.muted, sent.length > 0 && s.ok]}>{sent.length ? 'Tout est arrivé sur ton PC.' : 'Rien en attente.'}</Text>}
+          <View style={first && s.first} accessibilityLiveRegion="polite">
+            {!!FIRST[first?.state] && <Text style={s.muted}>{FIRST[first.state]}</Text>}
+            {first?.state === 'ready' && <Button quiet opens label="Ton texte est prêt, lire" onPress={() => { setTab('activity'); setTrail([{ day: first.day }]); }} />}
+          </View>
           {problems.map((x) => <Text key={x} style={s.notice}>{x}</Text>)}
           {waiting.map((n) => (
             <View key={n} style={s.row} accessible>
@@ -453,6 +523,8 @@ export default function App() {
 const partLabel = (n) => `${n.slice(11, 16).replace('-', ':')}, partie ${n.slice(20).replace('.m4a', '')}`;
 
 const TITLES = { projects: 'Projets', todo: 'À faire', record: 'Enregistrer', activity: 'Journées', people: 'Personnes' };
+const GO_ON = Platform.OS === 'android' ? 'Tu peux fermer l’appli, ça continue.' : 'Tu peux verrouiller l’écran, mais ne ferme pas l’appli.';
+const FIRST = { writing: 'Ton PC écrit le texte.', silent: 'Aucune parole entendue dans cet essai.' };
 const SENT_SHOWN = 5;
 const PROFILE = require('./assets/icons/profile.png');
 const ICONS = { // idle, active
@@ -533,6 +605,8 @@ const s = StyleSheet.create({
   stopCut: { backgroundColor: C.text },
   hint: { ...T.body, color: C.dim, textAlign: 'center', maxWidth: 300 },
   center: { alignSelf: 'center' },
+  centered: { textAlign: 'center' },
+  first: { marginBottom: 8 },
   notice: { ...T.small, color: C.amber },
   section: { ...T.head, color: C.text, marginTop: 24, marginBottom: 4 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },

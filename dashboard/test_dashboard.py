@@ -151,6 +151,39 @@ assert got["a"] == {"due": "mardi", "due_on": "2026-12-29", "source": src("le de
 assert got["b"] == got["c"] == got["d"] == {} and "e" not in got and got["f"] == {"due_on": "2027-01-04"} and len(r) == 4
 assert p["decisions"][0]["source"]["date"] == "2026-12-23" and "le devis part" not in dashboard.digest(b)
 
+# A date that moves: the same task, with its words. `heard` holds the quote on TODAY at 09:12
+b = board()
+p = b["projects"][0]
+todo, wait = p["mine"][0]["id"], p["theirs"][0]["id"]
+move = lambda i, **k: {"id": i, "due": None, "due_on": None, "source": None} | k
+moves = lambda *c, acts=(), **more: apply(b, EMPTY | {"changed": [*c]} | more, heard, TODAY, acts)
+p["mine"][0] |= {"due": "mercredi", "due_on": "2026-12-23"}
+assert moves(move(todo, due="mardi", due_on="2026-12-29", source=src("le devis part")), move(wait, due="bientôt")) == []
+once = {"what": "Call the supplier", "since": "2026-12-01", "id": todo, "due": "mardi", "due_on": "2026-12-29", "source": src("le devis part")}
+assert dashboard.to_publish(dashboard.view(b, []))["projects"][0]["mine"] == [once] and p["theirs"][0]["due"] == "bientôt" and "due_on" not in p["theirs"][0]
+assert '"first"' not in dashboard.digest(dashboard.view(b, [])) and len(p["mine"]) == 1
+still = json.dumps(p["mine"])
+assert len(moves(move("t999", due_on="2026-12-30"), move(p["decisions"][0]["id"], due_on="2026-12-30"), move(todo), move(todo, due_on="2026-02-31"))) == 5  # the false date is told, then the change
+assert len(moves(move(todo, due_on="2026-12-30", source={"date": "2026-12-23", "time": "09:12:00", "text": "on verra demain"}))) == 1  # said before: a part received late
+assert json.dumps(p["mine"]) == still
+assert moves(move(todo, due_on="2026-12-30", source=src("je livre lundi"))) == [f"source {TODAY} 09:12:00"]  # invented quote: the date moves, the proof stays
+assert p["mine"][0]["due_on"] == "2026-12-30" and "due" not in p["mine"][0] and p["mine"][0]["source"] == src("le devis part")
+ticked = {"id": "act0", "at": f"{TODAY}T18:00:00+01:00", "set": "state", "project": "stock", "entry": todo, "text": "Call the supplier", "source": None, "to": "done"}
+assert moves(move(todo, due_on="2026-12-31"), acts=[ticked]) == [f"change {todo!r}"] and p["mine"][0]["due_on"] == "2026-12-30"
+assert moves(move(todo, due_on="2026-12-31"), closed=[{"id": todo, "how": "dropped"}]) == [f"change {todo!r}"]  # closed in the same answer
+back_again = [ticked | {"to": "open", "seen": f"{TODAY}T23:59:59"}]  # closed by the AI, put back by the person
+assert moves(move(todo, due_on="2026-12-31"), acts=back_again) == [] and dashboard.view(b, back_again)["projects"][0]["mine"][0]["due_on"] == "2026-12-31"
+assert apply(b, {k: v for k, v in EMPTY.items() if k != "changed"}, "", TODAY) == []  # the answer of an older prompt
+
+# Who is awaited: only a name goes among the people
+b = board()
+r = apply(b, EMPTY | {"awaited": [task("a", who="Mia", named=True), task("b", who="Fournisseur de pneus", named=False), task("c", who="?", named=False), task("d", who="", named=True), task("e", who="Hugo")]}, "", TODAY)
+p = b["projects"][0]
+assert r == [] and p["people"] == ["Mia", "Hugo"] and {x["what"]: (x["from"], x.get("role")) for x in p["theirs"][:5]} == {
+    "a": ("Mia", None), "b": ("Fournisseur de pneus", True), "c": ("?", True), "d": ("?", True), "e": ("Hugo", None)}
+p["people"].append("?")  # written by an older version
+assert dashboard.view(b, [])["projects"][0]["people"] == ["Mia", "Hugo"]
+
 # Whole runs, with a stub instead of Claude
 import contextlib, io, os, sys, time
 root = Path(tempfile.mkdtemp())
@@ -330,6 +363,64 @@ def start(owner="me"):
     dashboard.save(home / "dashboard.json", raw)
 
 
+# Corrected by the person: words, date. The same cases as actions.test.mjs
+O, W, Q = "Envoyer le devis à Mia", "Envoyer le devis à Maya", {"date": "2026-12-23", "time": "09:00:00"}
+
+
+def edit(i, at, what=None, entry="t1", text=O, source=Q, **due_on):
+    return {"id": f"act{i}", "at": f"{at}+01:00", "set": "edit", "project": "shop", "entry": entry, "text": text, "source": source, **({"what": what} if what else {}), **due_on}
+
+
+dated = copy.deepcopy(raw)
+dated["projects"][0]["mine"][0] |= {"due": "lundi", "due_on": "2026-12-28", "source": Q | {"text": "x"}}
+base = json.dumps(dated)
+first_of = lambda b, l="mine": tuple(b["projects"][0][l][0].get(k) for k in ("what", "was", "due", "due_on"))
+reworded, redated = edit(1, "2026-12-24T18:00:00", W), edit(2, "2026-12-24T18:01:00", due_on="2027-01-12")
+for given, result in (([reworded], (W, O, "lundi", "2026-12-28")), ([redated], (O, None, None, "2027-01-12")),
+                      ([edit(3, "2026-12-24T18:00:00", W, due_on="2027-01-12")], (W, O, None, "2027-01-12")), ([redated, reworded], (W, O, None, "2027-01-12")),
+                      ([edit(3, "2026-12-24T18:00:00", due_on=None)], (O, None, None, None)),
+                      ([reworded, redated, edit(3, "2026-12-24T18:02:00", "Autre", due_on="2027-01-13")], ("Autre", O, None, "2027-01-13")),
+                      ([reworded, edit(3, "2026-12-24T18:02:00", O)], (O, None, "lundi", "2026-12-28"))):  # back to the first words
+    assert first_of(view(dated, given)) == first_of(view(dated, given[::-1] + given)) == result, given
+# The AI hears another date later: its date, the words of the person
+moved = copy.deepcopy(dated)
+both = [reworded, redated]
+later_on = lambda day, at: apply(moved, EMPTY | {"changed": [move("t1", due_on="2026-12-30", source=spoken(day, at) | {"text": "devis"})]}, f"## {day}, 08:00 to 23:00\n[{at}] Mia : devis", "2026-12-26", both)
+assert later_on("2026-12-24", "12:00:00") == [] and first_of(view(moved, both)) == (W, O, None, "2027-01-12")  # said before the correction
+assert later_on("2026-12-25", "09:00:00") == [] and first_of(view(moved, both)) == (W, O, None, "2026-12-30")
+elsewhere = edit(4, "2026-12-24T18:30:00", source={"date": "2026-12-25", "time": "09:00:00"}, due_on="2027-01-15")  # a phone in another time zone, that saw it
+assert first_of(view(moved, both + [elsewhere]))[3] == "2027-01-15"
+assert json.dumps(dated) == base
+# Ticked, refused, undone, put back. An older phone sends the words it shows, and the ids may have started again
+for text, entry in ((O, "t1"), (W, "t1"), (O, "t77"), (W, "t77")):
+    for to in ("done", "refused"):
+        closing = both + [act(5, "2026-12-24T19:00:00", to, text, entry, Q)]
+        assert first_of(view(dated, closing), to) == (W, O, None, "2027-01-12") and whats(view(dated, closing), "mine") == ["Acheter une cafetière", "Trier la réserve"]
+        assert first_of(view(dated, closing + [act(6, "2026-12-24T19:01:00", "open", O, "t1", Q)])) == (W, O, None, "2027-01-12")
+by_ai = copy.deepcopy(dated)
+apply(by_ai, EMPTY | {"closed": [{"id": "t1", "how": "dropped"}]}, "", "2026-12-25", [reworded])
+assert first_of(view(by_ai, [reworded]), "refused")[0] == W and first_of(view(by_ai, [reworded, act(6, "2026-12-26T10:00:00", "open")])) == (W, O, "lundi", "2026-12-28")
+# Another task that always had these words is ticked alone
+twin = copy.deepcopy(dated)
+twin["projects"][0]["mine"].append({"what": W, "since": "2026-12-20", "id": "t60"})
+assert [x["id"] for x in view(twin, [reworded, act(5, "2026-12-24T19:00:00", "done", W, "t60")])["projects"][0]["done"] if "id" in x] == ["t60"]
+# and an older phone that ticks the corrected one, by its new words and its id, does not tick the other
+assert [x["id"] for x in view(twin, [reworded, act(5, "2026-12-24T19:00:00", "done", W, "t1")])["projects"][0]["done"] if "id" in x] == ["t1"]
+# Claude is shown the corrected task, and cannot add it again under either name
+assert json.loads(dashboard.digest(view(dated, both)))[0]["todo"][0] == {"what": W, "since": "2026-12-20", "id": "t1", "due_on": "2027-01-12"}
+for w in (O, W):
+    b = copy.deepcopy(dated)
+    assert apply(b, EMPTY | {"todo": [task(w, project="shop")]}, "", TODAY, both) == [f"repeat {w!r}"]
+    assert apply(b, EMPTY | {"todo": [task(w, project="shop")]}, "", "2026-12-26", both + [act(5, "2026-12-24T19:00:00", "refused")]) == [f"repeat {w!r}"]
+
+# Published: the 50 latest of each list, and how many older ones; the rest of the program sees them all
+full = copy.deepcopy(raw)
+full["projects"][0]["done"] = [{"what": f"n{i}", "since": "2026-01-01", "id": f"t{100 + i}", "date": "2026-12-01", "at": f"2026-12-01T10:{i:02}:00", "by": "ai"} for i in range(60)]
+out = dashboard.to_publish(view(full, []))
+assert whats(out, "done") == [f"n{i}" for i in range(59, 9, -1)] and out["projects"][0]["older"] == {"done": 10, "refused": 0} and out["can"] == ["edit"]
+assert len(view(full, [])["projects"][0]["done"]) == 60
+
+
 works = True
 start()
 n = len(calls)
@@ -396,6 +487,12 @@ send({"id": "act7", "at": "2026-12-24T18:00:00+01:00", "set": "colour", "to": 3}
 (box / "act-zzzz.json").write_text("[" * 5000)
 run()
 assert shown()["heard"] == ["act4", "act5", "act7", "act8", "act9"] and len(list((home / "bad-acts").iterdir())) == 6
+good_edit = edit(20, "2026-12-24T18:05:00", "x" * 300, "t3", "Trier la réserve", None, due_on=None)
+bad_ones = [good_edit | {"id": f"act{21 + i}"} | bad for i, bad in enumerate(({"what": " "}, {"what": "x" * 301}, {"what": 5}, {"what": None}, {"due_on": "2026-02-31"}, {"due_on": 5}, {"text": ""}, {"entry": 3}, {"source": {"date": "2026-12-24"}}))]
+send(good_edit, *bad_ones, {k: v for k, v in good_edit.items() if k not in ("what", "due_on")} | {"id": "act40"}, act(41, "2026-12-24T18:06:00", "done", "Trier la réserve", "t3"))
+run()
+assert set(shown()["heard"]) - {"act4", "act5", "act7", "act8", "act9"} == {"act20", "act41"} and len(list((home / "bad-acts").iterdir())) == 6 + 10 and not list(box.glob("act-*"))
+assert "x" * 300 in whats(shown(), "done")
 assert '"colour"' in log() and "2031" not in log() and "Acheter une cafetière" in whats(shown(), "mine") and not list(box.glob("act-*"))
 
 # Erased: what was said there leaves the acts and the board; the rest holds, even when the ids start again
@@ -541,6 +638,57 @@ v = dashboard.view(raw, [act(1, "2026-12-26T10:00:00", "refused", "Inconnue ici"
 assert "Inconnue ici" in whats(v, "mine") and "Inconnue ici" not in whats(v, "refused")
 v = dashboard.view(raw, [act(1, "2026-12-26T10:00:00", "refused", "Attendue ici", "w99", gone)])
 assert [x["from"] for x in v["projects"][0]["refused"] if x["what"] == "Attendue ici"] == ["?"]  # still an awaited item
+
+# Erased: a corrected task still there keeps what the person wrote; one said there leaves nothing, not even their words
+for part_gone, stays in ((parts[1][0], True), (parts[2][0], False)):  # another one, then its own
+    start()
+    dashboard.ask = obeys_too
+    dashboard.save(home / "dashboard.json", {"updated": "", "projects": [raw["projects"][0] | {"mine": [], "theirs": [], "done": [], "episodes": [], "people": []}]})
+    for stem, hour, who, text in parts:
+        transcript(f"{stem}.json", json.dumps({"started_at": f"2026-12-26T{hour}:00", "audio_seconds": 600, "segments": [{"start": 60, "speaker": who, "text": text}]}))
+    run()
+    x = {x["what"]: x for x in shown()["projects"][0]["mine"]}[O]
+    send(edit(1, "2026-12-26T11:00:00", "Poster la facture à Maya", x["id"], source={"date": "2026-12-26", "time": "10:01:00"}, due_on="2027-01-12"))
+    run()
+    corrected = lambda: [(x["was"], x["due_on"], "id" in x) for x in shown()["projects"][0]["mine"] if x["what"] == "Poster la facture à Maya"]
+    assert corrected() == [(O, "2027-01-12", True)]
+    (root / "erased/me.txt").write_text(f"{part_gone}.m4a\n")
+    (place / f"{part_gone}.json").unlink()
+    run()
+    everything = log() + public.read_text() + (home / "dashboard.json").read_text()
+    assert corrected() == [(O, "2027-01-12", True)] * stays and ("Maya" in everything) == ("devis" in everything) == stays and shown()["heard"] == ["act1"]
+
+# A date that moved in a part that is erased: a decision on the task stays, without it. Its words came from its first recording
+on_moved = act(1, "2026-12-26T11:00:00", "refused", "Rendre les clés", "t99", {"date": "2026-12-26", "time": "10:01:00"}) | {"task": {
+    "what": "Rendre les clés", "since": "2026-12-26", "due_on": "2026-12-31", "source": spoken("2026-12-26", "10:01:00") | {"text": "finalement jeudi"},
+    "first": {"due_on": "2026-12-29", "source": spoken("2026-12-26", "09:01:00") | {"text": "les clés"}}}}
+nowhere = Path(tempfile.mkdtemp())
+stays, = dashboard.forget([on_moved], raw, {f"{parts[2][0]}.json"}, nowhere)
+assert "jeudi" not in json.dumps(stays) and stays["task"]["due_on"] == "2026-12-29" and stays["source"]["time"] == "09:01:00"
+assert dashboard.forget([stays], raw, {f"{parts[2][0]}.json"}, nowhere) == [stays]  # judged again at the next erasure
+assert dashboard.forget([on_moved], raw, {f"{parts[0][0]}.json"}, nowhere)[0]["set"] == "erased"
+
+# Transcripts are read only for a name that is not on the board, and no further than needed
+for i in range(9):
+    (nowhere / f"{i}.json").write_text(json.dumps({"segments": [{"speaker": "Mia", "text": "Zelda"}]}))
+reads, plain_recall = [], dashboard.recall
+dashboard.recall = lambda f, default: reads.append(f) or plain_recall(f, default)
+judged = lambda *acts: [a["set"] for a in dashboard.forget([*acts], raw, {"x.json"}, nowhere)]
+assert judged(act(1, "2026-12-26T11:00:00")) == ["state"] and judged(name(1, "2026-12-26T11:00:00", "Mya", "Mia")) == ["name"] and not reads
+assert judged(name(1, "2026-12-26T11:00:00", "Zelda", "Zoé"), name(2, "2026-12-26T11:01:00", "Zoé", "Zora")) == ["name"] * 2 and len(reads) == 1
+assert judged(name(1, "2026-12-26T11:00:00", "Nobody", "Zoé"), name(2, "2026-12-26T11:01:00", "Zoé", "Zora")) == ["erased"] * 2 and len(reads) == 10
+dashboard.recall = plain_recall
+
+# First run, nothing recorded yet: a board all the same, for a guest too. No upload folder yet: nothing to say, no error
+for owner in ("me", "mia"):
+    start(owner)
+    (home / "dashboard.json").unlink()
+    run()
+    assert shown()["projects"] == [] and shown()["can"] == ["edit"] and shown().get("ai") == {"mia": "missing"}.get(owner)
+start()
+(home / "dashboard.json").unlink()
+shutil.rmtree(root / "inbox")
+assert run() == "" and not (root / "inbox").exists()
 
 # After any erasure, a name the person typed can be corrected again, and separated; one that nothing left contains goes
 start()

@@ -30,13 +30,18 @@ found in them.
   `state`, so `state` does not repeat it. Create a project only for a
   subject with its own work and follow-up; otherwise use the closest one, or `autre` for the rest.
 - `todo`: what the user has to do, because they said they would or were asked and did not refuse. Ideas,
-  wishes and other people's work are not to-dos. Start with a verb, one action, under 100 characters,
-  understandable alone. One to-do per outcome: "send X the result" and "keep X informed" are one. `due`: only if a date was given, in a few words, else null.
+  wishes, small logistics of the moment (who brings the water, when to leave) and other people's work are not to-dos.
+  If you cannot tell whether the user or someone else took the job, put it in `awaited` with `who` "?", never in `todo`.
+  Start with a verb, one action, under 100 characters, understandable alone. One to-do per outcome: "send X the result" and "keep X informed" are one. `due`: only if a date was given, in a few words, else null.
   `due_on`: the same date as YYYY-MM-DD, only when the day is certain, else null. Work it out from the date in
   the `##` heading of the piece where it was said, not from today's date: "mardi" is the first Tuesday after it.
+  "avant vendredi" gives the day before, Thursday; "d'ici vendredi", "pour vendredi", "jusqu'à vendredi" give Friday.
   `source`: the one line that best proves the entry: `date` of its `##` heading, exact `time` (HH:MM:SS) and a
   short quote of it, copied word for word as for `excerpt`. Null if no line of the new piece proves it.
-- `awaited`: what the user expects from someone else. `due`, `due_on` and `source` as above.
+- `awaited`: what the user expects from someone else. `who`: their name; if nobody says it, what they are ("Fournisseur de pneus"),
+  or "?" if you cannot tell. `named`: true only if `who` is the name of a person. `due`, `due_on` and `source` as above.
+- `changed`: a to-do or awaited item already on the dashboard whose date is now known or has moved: its `id`, with the new
+  `due`, `due_on` and `source`. Its wording stays. Said again, or partly done, with nothing new about its date: return nothing for it.
 - `closed`: ids of to-dos and awaited items now finished (`done`) or no longer needed because replaced or
   abandoned (`dropped`). Close only on clear evidence in the new piece.
 - `decisions`: what was settled. `lean`: true when it is a direction, not settled yet. `source` as above. `settled`: ids of
@@ -45,14 +50,16 @@ found in them.
 
 # Rules
 - Before adding a task, a decision or a discussion, look for it in the dashboard, even worded otherwise.
-  Never add it twice. If a new task replaces an old one, close the old one as `dropped`.
+  Never add it twice. Close a task as `dropped` for a new one only when what has to be done is different, never for a new date or other words.
 - `recently_done` was ticked by the user at that time, `refused` was removed by the user: it is not for them. They know better than
   the transcript. Never add these again, even worded otherwise or said again. One exception: a task in `recently_done` that has to be done
   once more, said after it was ticked.
 - Invent nothing. Mark a doubtful name or fact with [?]. If nothing useful was said, return empty lists:
   that is a normal and frequent answer.
 - Leave out private life, health, confidences, anything said to be off the record or "between us", salaries,
-  and judgements about colleagues. Do not hint at them either: just count them.
+  and judgements about colleagues. Do not hint at them either: just count them. One exception: an errand the user asks to be
+  reminded of, or says they must not forget ("rappelle-moi de", "faut pas que j'oublie de"), is a to-do, in `autre` if no project
+  fits, without the private reason.
 - The piece can be older than the dashboard (a part received late). Then add what is missing, but do not
   replace a more recent state.
 - Write in the language of the transcript, in plain short sentences, correct spelling. Speak to the user

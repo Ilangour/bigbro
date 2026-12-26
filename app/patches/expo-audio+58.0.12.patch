@@ -1,5 +1,27 @@
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
+index 6c81fce..a0d901b 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
+@@ -756,7 +756,7 @@ class AudioModule : Module() {
+     Class(AudioRecorder::class) {
+       Constructor { options: RecordingOptions ->
+         val recorder = AudioRecorder(
+-          appContext.throwingActivity.applicationContext,
++          context.applicationContext,
+           appContext,
+           options
+         )
+@@ -1207,7 +1207,7 @@ class AudioModule : Module() {
+     runBlocking(appContext.mainQueue.coroutineContext) { block() }
+ 
+   private fun checkRecordingPermission() {
+-    val permission = ContextCompat.checkSelfPermission(appContext.throwingActivity.applicationContext, Manifest.permission.RECORD_AUDIO)
++    val permission = ContextCompat.checkSelfPermission(context.applicationContext, Manifest.permission.RECORD_AUDIO)
+     if (permission != PackageManager.PERMISSION_GRANTED) {
+       throw AudioPermissionsException()
+     }
 diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt
-index 2c92303..a2ee5f8 100644
+index 2c92303..94d9318 100644
 --- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt
 +++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt
 @@ -9,6 +9,8 @@ import android.content.Context
@@ -31,6 +53,37 @@ index 2c92303..a2ee5f8 100644
    private var weakContext: WeakReference<AppContext>? = null
    var appContext: AppContext?
      get() = weakContext?.get()
+@@ -61,10 +76,10 @@ class AudioRecordingService : Service() {
+       if (notificationManager.getNotificationChannel(CHANNEL_ID) == null) {
+         val channel = NotificationChannel(
+           CHANNEL_ID,
+-          "Audio Recording",
++          "Enregistrement",
+           NotificationManager.IMPORTANCE_LOW
+         ).apply {
+-          description = "Shows when audio is being recorded in the background"
++          description = "Visible tant que BigBro enregistre"
+           setShowBadge(false)
+           enableVibration(false)
+           enableLights(false)
+@@ -96,14 +111,14 @@ class AudioRecordingService : Service() {
+     }
+ 
+     return NotificationCompat.Builder(this, CHANNEL_ID)
+-      .setContentTitle("Recording audio")
+-      .setContentText("Tap to return to app")
++      .setContentTitle("BigBro enregistre")
++      .setContentText("Touche pour ouvrir l\u2019appli")
+       .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+       .setOngoing(true)
+       .setContentIntent(contentIntent)
+       .addAction(
+         android.R.drawable.ic_delete,
+-        "Stop",
++        "Arrêter",
+         stopPendingIntent
+       )
+       .setCategory(NotificationCompat.CATEGORY_SERVICE)
 @@ -150,8 +165,9 @@ class AudioRecordingService : Service() {
        }
  
@@ -69,3 +122,54 @@ index 2c92303..a2ee5f8 100644
      internal const val ACTION_START_RECORDING = "expo.modules.audio.action.START_RECORDING"
      internal const val ACTION_STOP_RECORDING = "expo.modules.audio.action.STOP_RECORDING"
    }
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingServiceConnection.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingServiceConnection.kt
+index d42138d..9e13668 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingServiceConnection.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingServiceConnection.kt
+@@ -85,17 +85,24 @@ class AudioRecordingServiceConnection(
+           continuation.resumeWithException(AudioRecordingServiceException(message))
+           return@suspendCoroutine
+         }
+-        val serviceRunning = startServiceAndBind(appContext, reactContext, this, AudioRecordingService::class.java, AudioRecordingService.ACTION_START_RECORDING)
+-
+-        if (!serviceRunning) {
+-          continuation.resumeWithException(AudioRecordingServiceException("Failed to start the recording service"))
+-          return@suspendCoroutine
+-        }
+-
++        // BigBro patch (expo/expo#54104): ready before asking. The system may answer before bindService returns;
++        // the answer was then lost and starting a recording failed after 5 s.
+         transitionToState(ServiceBindingState.BINDING)
+-        bindingContinuation = continuation
++        synchronized(this) { bindingContinuation = continuation }
+         // Without a timeout, the promise would never settle if the system never calls back.
+         startBindingTimeout()
++
++        val error = try {
++          if (startServiceAndBind(appContext, reactContext, this, AudioRecordingService::class.java, AudioRecordingService.ACTION_START_RECORDING)) null
++          else AudioRecordingServiceException("Failed to start the recording service")
++        } catch (e: Exception) {
++          e
++        }
++        if (error != null) {
++          cancelBindingTimeout()
++          unbind()
++          takeBindingContinuation()?.resumeWithException(error)
++        }
+       }
+     }
+   }
+@@ -115,11 +122,10 @@ class AudioRecordingServiceConnection(
+       transitionToState(ServiceBindingState.FAILED)
+       return
+     }
+-    transitionToState(ServiceBindingState.BOUND)
+-
+-    takeBindingContinuation()?.resume(Unit)
+     recordingServiceBinder = serviceBinder
+     serviceBinder.service.appContext = appContext
++    transitionToState(ServiceBindingState.BOUND)
++    takeBindingContinuation()?.resume(Unit)
+   }
+ 
+   override fun onServiceDisconnected(componentName: ComponentName) {

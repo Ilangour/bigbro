@@ -33,21 +33,26 @@ Tailscale is a private, encrypted link between the phone and this computer. Have
 git clone https://github.com/Ilangour/bigbro ~/bigbro   # or: git -C ~/bigbro pull --ff-only
 ~/bigbro/infra/compose/setup.sh
 ```
-The first run downloads about 10 GB: run it in the background and give news. A line starting with `TODO:` says
-what to do; do it, then run the script again. It is finished when it prints `READY`.
+The first run downloads about 5 GB: run it in the background and give news, it prints where it is every 10 seconds.
+Lines starting with `TODO:` say what to do; do it, then run the script again. It is finished when it prints `READY`,
+but the phone can be paired before that.
 
-## 4. Connect the phone
-The script opens the QR code on the screen (`infra/compose/secrets/pairing.png`). Ask the person to:
+## 4. Connect the phone, while the models download
+Do not wait for `READY`. When the script prints `QR code of ...`, it opens the code on the screen
+(`infra/compose/secrets/pairing.png`). Ask the person to:
 1. install Tailscale on the phone, sign in with the same account and turn it on;
 2. in the BigBro app, scan the QR code. The app then checks the connection by itself.
 
-Then have them record one minute and stop, and check that a file arrives in `data/transcripts/` a few minutes
-later. Do not display its content. Delete `infra/compose/secrets/pairing.png` at the end.
+They can record at once: recordings wait safely on this computer. The first text only comes once the models are there
+(`READY`). Then have them record one minute and stop, and check that a file arrives in `data/transcripts/` a few
+minutes later. Do not display its content. Delete `infra/compose/secrets/pairing.png` at the end
+(`infra/compose/pair.sh` makes it again).
 
 ## 5. Live dashboard (optional)
 Explain first: the **text** of the transcripts is sent to Anthropic, never the audio. Without it, everything
 stays on this computer. If they agree and Claude Code is signed in here with their own account:
-- Mac, Linux, or WSL with systemd: `infra/dashboard/install-dashboard.sh me`
+- Mac, Linux, or WSL with systemd: `infra/dashboard/install-dashboard.sh me` (the end of `setup.sh` shows it with
+  the right name). If it prints a `sudo loginctl` command, have the person run it.
 - elsewhere: run `python3 dashboard/dashboard.py me` every 2 minutes with the system's own scheduler.
 
 ## 6. Before you leave
@@ -55,4 +60,5 @@ stays on this computer. If they agree and Claude Code is signed in here with the
   while plugged in, and to start Docker and Tailscale at login.
 - Remind them that the people they record must agree to it (README, "Data and privacy").
 - Sum up in five lines: what is installed, where the data is (`data/`), how to stop (`docker compose stop` in
-  `infra/compose`), how to update (`git pull`, then `setup.sh` again).
+  `infra/compose`), how to update (`git pull`, then `setup.sh` again),
+  how to check its health (`check.sh` in `infra/compose`).

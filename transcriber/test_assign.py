@@ -67,7 +67,56 @@ assert names["A"][0] is None and [n for _, n in names["A"][2]] == ["alice", "bob
 assert names["B"][0] == "alice"
 assert name_speakers(["A"], near[:1], voices, 0.6)["A"][0] == "alice"  # no margin: the closest
 assert name_speakers(["A"], near[:1], {"alice": voices["alice"]}, 0.6, 0.1)["A"][0] == "alice"  # a single known voice
+names = name_speakers(["A", "B", "C"], embs[[0, 0, 0]], voices, 0.8, 0.1, {"A": 5.0, "B": 4.9})
+assert [names[k][0] for k in "ABC"] == ["alice", None, None]  # a few words are not enough for a name
+assert names["B"][1] > 0.99 and names["B"][2][0][1] == "alice"  # but the closest voice is kept
 print("ok voices")
+
+# The second ear: what pyannote hears and nobody wrote. It never costs the transcript.
+from transcriber import joined, second_ear
+assert joined([(6.5, 7), (0, 1), (2.4, 3), (4.5, 5), (4.6, 4.8)]) == [[0, 3], [4.5, 5], [6.5, 7]] and joined([]) == []
+assert unheard(joined([(0, 4), (4.3, 9), (20, 30)]), [(0, 1), (22, 30), (3.5, 9)]) == []  # written, or already in `unheard`
+assert unheard([[0, 10]], [(0, 1), (6, 10)]) == [[1, 6]]
+class Ear:
+    """Hears speech in the middle third of what it is given, frames of 0.1 s; `broken` instead of an answer."""
+    _segmentation = NS(model=NS(receptive_field=None))
+    def __init__(self, broken=None): self.broken = broken
+    def get_segmentations(self, file):
+        if self.broken: raise self.broken
+        return file["waveform"].shape[1] // 1600
+    def speaker_count(self, n, frames, warm_up):
+        class Frames:
+            def __getitem__(self, i): return NS(middle=i / 10 + 0.05)
+        on = np.zeros((n, 1), dtype="uint8")
+        on[n // 3: 2 * n // 3] = 2
+        return NS(data=on, sliding_window=Frames())
+try:
+    import faster_whisper
+    import torch
+except ModuleNotFoundError:
+    print("skipped: second ear (no models' libraries here)")
+else:
+    import json
+    import wave
+    from pathlib import Path
+    import transcriber as t
+    near = lambda got, wanted: len(got) == len(wanted) and all(abs(x - y) < 0.2 for a, b in zip(got, wanted) for x, y in zip(a, b))
+    assert near(second_ear(Ear(), np.zeros(60 * 16000, "float32")), [[20, 40]])
+    assert near(second_ear(Ear(), np.zeros(2400 * 16000, "float32")), [[600, 1200], [2000, 2200]])  # over half an hour: in two pieces
+    with tempfile.TemporaryDirectory() as d:
+        path, out = Path(d) / "2026-12-20_09-00-00 1.wav", Path(d) / "out"
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+            w.writeframes(bytes(60 * 32000))  # silence: the voice filter hears nothing, the second ear does
+        def written(diarizer):
+            t.process(path, FakeWhisper(), diarizer, {}, out)
+            return json.loads((out / f"{path.stem}.json").read_text())
+        got = written(Ear())
+        assert near(got["faint"], [[20, 40]]) and got["segments"] == [] and got["unheard"] == [], got
+        for diarizer in (Ear(MemoryError()), Ear(RuntimeError("no")), None):
+            got = written(diarizer)
+            assert "faint" not in got and got["segments"] == [] and got["audio_seconds"] == 60, got
+    print("ok second ear")
 
 from pathlib import Path
 from transcriber import started_at

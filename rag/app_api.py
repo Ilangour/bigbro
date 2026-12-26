@@ -2,6 +2,7 @@
 published: only Apache (webdav/httpd.conf) reaches it, after checking the login, and says who it is in
 X-BigBro-User. Each user only gets their own transcripts."""
 import json
+import os
 import re
 import unicodedata
 from datetime import date, datetime, time, timedelta
@@ -13,6 +14,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 import rag
+import voices
 
 
 def owner_of(user):
@@ -111,6 +113,14 @@ def recorded(rows):
     return {day: round(s) for day, s in total.items()}
 
 
+def transcripts():
+    """Names of the transcripts of the current owner. By os.listdir: Path.glob is ten times slower on thousands of files."""
+    try:
+        return [name for name in os.listdir(rag.TRANSCRIPTS / rag.owner.get()) if name.endswith(".json")]
+    except OSError:
+        return []
+
+
 def known_parts(problems):
     """The parts of the current owner, as cover() takes them, without those erased from the phone.
     problems: rag.scan_uploads()."""
@@ -127,7 +137,7 @@ def known_parts(problems):
     rows = [(*part_of(name.rpartition("/")[2].removesuffix(".json")), start, seconds, "voice" if spoke else "quiet")
             for name, start, seconds, spoke in read if not start or start.year < 9999]
     # Transcribed, not indexed yet: neither in the database nor a problem.
-    done = {f"{p.parent.name}/{p.name}" for p in (rag.TRANSCRIPTS / who).glob("*.json")} - {name for name, *_ in read}
+    done = {f"{who}/{name}" for name in transcripts()} - {name for name, *_ in read}
     rows += [(*part_of(name.rpartition("/")[2].removesuffix(".json")), None, None, "waiting") for name in done]
     rows += [(p["recording"], int(n), None, None, status) for p in problems for n, status in p["problems"].items()]
     return [row for row in rows if row[:2] not in erased]
@@ -146,34 +156,64 @@ def days(_):
             "upload_problems": d["upload_problems"]}
 
 
-def unheard(rows, day):
-    """[["10:44:12", 29], ...]: speech heard but not written on that day, from the transcripts. Those made
-    before it was noted say nothing."""
-    files, out = {part_of(p.stem): p for p in (rag.TRANSCRIPTS / rag.owner.get()).glob("*.json")}, []
+def not_written(rows, day):
+    """{"unheard": [["10:44:12", 29], ...], "faint": [...]}: speech heard but not written on that day, and what may
+    be speech too faint for the voice filter, from the transcripts. Those made before they were noted say nothing."""
+    files = {part_of(name.removesuffix(".json")): rag.TRANSCRIPTS / rag.owner.get() / name for name in transcripts()}
+    out = {"unheard": [], "faint": []}
     for recording, n, start, seconds, _ in rows:
         path = files.get((recording, n))
         if start is None or not path or not f"{start:%Y-%m-%d}" <= day <= f"{start + timedelta(seconds=seconds or 0):%Y-%m-%d}":
             continue
         try:
-            for a, b in json.loads(path.read_text()).get("unheard") or []:
-                at = start + timedelta(seconds=a)
-                if b - a >= UNHEARD_S and f"{at:%Y-%m-%d}" == day:
-                    out.append([f"{at:%H:%M:%S}", round(b - a)])
-        except (OSError, ValueError, TypeError, AttributeError, OverflowError):  # gone, cut, or not as expected
+            transcript = json.loads(path.read_text())
+        except (OSError, ValueError):  # gone, or cut
             continue
-    return sorted(out)
+        for kind, found in out.items():
+            try:
+                for a, b in transcript.get(kind) or []:
+                    at = start + timedelta(seconds=a)
+                    if b - a >= UNHEARD_S and f"{at:%Y-%m-%d}" == day:
+                        found.append([f"{at:%H:%M:%S}", round(b - a)])
+            except (ValueError, TypeError, AttributeError, OverflowError):  # not as expected
+                continue
+    return {kind: sorted(found) for kind, found in out.items()}
 
 
 def turns(rows):
-    """Consecutive segments of one speaker make one turn, cut after about a minute: [time, speaker, text]."""
+    """Consecutive segments of one speaker make one turn, cut after about a minute: [time, speaker, text].
+    rows: (time, speaker, text, voice). voice: what tells apart two people both shown as "unknown"."""
     seconds = lambda t: int(t[:2]) * 3600 + int(t[3:5]) * 60 + int(t[6:8])
-    out = []
-    for t, who, text in rows:
-        if out and out[-1][1] == who and seconds(t) - seconds(out[-1][0]) < 60:
+    out, last = [], None
+    for t, who, text, voice in rows:
+        if out and last == voice and seconds(t) - seconds(out[-1][0]) < 60:
             out[-1][2] += " " + text.strip()
         else:
             out.append([t, who, text.strip()])
+        last = voice
     return out
+
+
+def corrections():
+    """{heard: real name}, the names this person corrected on their dashboard, where dashboard.py publishes it."""
+    who, inbox = rag.owner.get(), rag.TRANSCRIPTS.parent / "inbox"
+    folder = inbox / who
+    if not folder.is_dir():
+        if who != rag.DEFAULT_OWNER:  # the top of the inbox is not theirs
+            return {}
+        folder = inbox
+    try:
+        names = json.loads((folder / "dashboard.json").read_text())["names"].items()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):  # none yet, or cut
+        return {}
+    return {heard: real for heard, real in names if isinstance(real, str) and heard.strip() and real.strip()}
+
+
+def names_of(speakers):
+    """{speaker: real name} for those whose name was corrected. A number is not a name: it changes every day."""
+    real = {heard.lower(): name for heard, name in corrections().items()}
+    return {who: real[who.lower()] for who in sorted({s for s in speakers if s}) if who.lower() in real
+            and who != "unknown" and not re.match(voices.UNKNOWN, who)}
 
 
 def day(request):
@@ -184,12 +224,17 @@ def day(request):
         return None
     with rag.db() as conn:
         rows = conn.execute(
-            "SELECT to_char(start_at, 'HH24:MI:SS'), speaker, text FROM segments "
+            "SELECT to_char(start_at, 'HH24:MI:SS'), speaker, text, file FROM segments "
             "WHERE owner = %s AND start_at >= %s::timestamptz AND start_at < %s::timestamptz ORDER BY start_at, id",
             (rag.owner.get(), start, end)).fetchall()
-    parts, name = known_parts(rag.scan_uploads(rag.owner.get())), f"{start:%Y-%m-%d}"
-    return {"me": rag.owner.get(), "date": wanted[:10], "turns": turns(rows), "cover": cover(parts).get(name, []),
-            "recorded_seconds": recorded(parts).get(name, 0), "unheard": unheard(parts, name)}
+    name, parts = f"{start:%Y-%m-%d}", [p for p in known_parts(rag.scan_uploads(rag.owner.get()))
+                                        if p[2] is None or abs(p[2] - start) < timedelta(days=3)]  # the others tell nothing of it
+    labels, said = voices.labels_of([name])[name] if rows else {}, []
+    for at, who, text, file in rows:
+        shown = labels.get(file, {}).get(who, who)
+        said.append((at, shown, text, (file, who) if who and shown == "unknown" else shown))
+    return {"me": rag.owner.get(), "date": wanted[:10], "turns": turns(said), "names": names_of(who for _, who, *_ in said),
+            "cover": cover(parts).get(name, []), "recorded_seconds": recorded(parts).get(name, 0)} | not_written(parts, name)
 
 
 # --- The period named in a search: "le devis de la semaine dernière" ------------------------
@@ -378,6 +423,26 @@ def group_moments(passages, gap_s=MOMENT_GAP_S):
     return sorted(moments, key=lambda m: (-m["score"], m["start"]))
 
 
+def of_the_day(passages):
+    """The passages with the voices numbered as in the text of their day."""
+    labels = voices.labels_of({p["start"][:10] for p in passages})
+    # Not heard that day (a passage that goes past midnight): its raw number could be the one of someone else.
+    number = lambda mine, who: mine.get(who, "unknown" if re.match(voices.UNKNOWN, who) else who)
+    out = []
+    for p in passages:
+        mine = labels[p["start"][:10]].get(p["file"], {})
+        text = re.sub(r"^(SPEAKER_[0-9]+)(?= : )", lambda m: number(mine, m[1]), p["text"], flags=re.M)
+        out.append(p | {"text": text, "speakers": sorted({number(mine, s) for s in p["speakers"]} - {"unknown"})})
+    return out
+
+
+def heard_as(q):
+    """The names heard by mistake for a real name of the question, whole words, whatever the accents and capitals."""
+    text = plain(unicodedata.normalize("NFC", q))
+    return [heard for heard, real in corrections().items()
+            if re.search(rf"(?<!\w){re.escape(plain(unicodedata.normalize('NFC', real.strip())))}(?!\w)", text)]
+
+
 def today():
     return datetime.now(ZoneInfo("Europe/Paris")).date()
 
@@ -385,15 +450,18 @@ def today():
 def search(request):
     """period=on: the period named in the question filters the answer. The app asks for it; its first
     versions read only me and passages and could not remove the filter: without it, none. searched: the
-    words really looked for, empty when the question is only a period: the app then lists its days."""
+    words really looked for, empty when the question is only a period: the app then lists its days.
+    also: names heard by mistake for one of the question, looked for too. names: as in day()."""
     q = request.query_params.get("q", "").strip()
     if not 2 <= len(q) <= 200:
         return None
     searched, period = find_period(q, today()) if request.query_params.get("period") == "on" else (q, None)
     bounds = {"since": period["since"], "until": period["until"]} if period else {}
-    passages = rag.search(searched, limit=30, **bounds)["passages"] if searched else []
+    also = heard_as(searched)
+    words = " ".join(re.findall(r"\w+", " ".join(also)))  # no quote nor minus sign: they mean something in a query
+    passages = of_the_day(rag.find(searched, limit=30, also=words, **bounds)["passages"]) if searched else []
     return {"me": rag.owner.get(), "passages": passages, "moments": group_moments(passages)[:MOMENTS],
-            "period": period, "searched": searched}
+            "period": period, "searched": searched, "also": also, "names": names_of(s for p in passages for s in p["speakers"])}
 
 
 app = Starlette(routes=[
