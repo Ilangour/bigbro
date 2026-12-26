@@ -164,20 +164,20 @@ export default function App() {
     if (!names.length && !erasures.length) return;
     uploading.current = true;
     show({ sending: names.length > 0 });
+    // iOS delays 'background' transfers started while the screen is locked (Wi-Fi, charger…), or for as long as the PC is
+    // away. While recording, the app is awake: send now. After Stop or a cut, let the system finish without the app.
+    const session = () => (rec.current && !rec.current.since ? 'foreground' : 'background');
     try {
       const auth = basicAuth(p.user, p.password);
       for (const f of erasures) {
         try {
-          const r = await f.upload(uploadUrl(p.url, f.name), { httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'application/json' });
+          const r = await f.upload(uploadUrl(p.url, f.name), { httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'application/json', sessionType: session() });
           if (r.status === 201 || r.status === 204) f.delete();
         } catch { break; } // PC unreachable: at the next try
       }
       if (shown.notice?.startsWith(ERASED_HERE) && accountKey(pairingRef.current) === accountKey(p)) sayErased(); // else a newer notice
       const r = await sendAll(names, async (name) => (await new File(queue, name).upload(uploadUrl(p.url, name), {
-        httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'audio/mp4',
-        // iOS delays 'background' transfers started while the screen is locked (Wi-Fi, charger…). While
-        // recording, the app is awake: send now. After Stop or a cut, let the system finish without the app.
-        sessionType: rec.current && !rec.current.since ? 'foreground' : 'background',
+        httpMethod: 'PUT', headers: { Authorization: auth }, mimeType: 'audio/mp4', sessionType: session(),
       })).status);
       r.sent.map((name) => new File(queue, name)).forEach((f) => f.exists && f.delete()); // may have been erased meanwhile
       if (r.sent.length) keepFirst(p, onSent(readFirst(p), names[0], r.sent.at(-1)));
@@ -410,7 +410,7 @@ export default function App() {
 
   useEffect(() => {
     refresh();
-    authRefused.current = false; // a refusal may have been temporary: asked again each time the app is opened
+    authRefused.current = false; // a refusal may have been temporary: asked again each time the app is opened, or comes back
     // In the chain of the recorder: nothing is recorded before the parts left by the last time are safe.
     const ready = serial(async () => {
       if (!pairingRef.current) pairingRef.current = JSON.parse(await SecureStore.getItemAsync('pairing')); // else known since the last screen
@@ -432,7 +432,7 @@ export default function App() {
     const retry = setInterval(upload, RETRY_MS);
     const watcher = setInterval(watch, WATCH_MS);
     const tick = setInterval(() => setNow(Date.now()), 1000);
-    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') { refresh(); watch(); upload(); } });
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') { authRefused.current = false; refresh(); watch(); upload(); } });
     // Pairing link opened from the phone camera (QR code of pair.sh).
     const onLink = (url) => {
       if (!url?.startsWith('bigbro://pair')) return;
