@@ -21,13 +21,21 @@ export RESTIC_REPOSITORY
 # inside, so restic sees the real paths. ponytail: local folder and s3 destinations only; an sftp
 # destination also needs ~/.ssh and a passwd entry inside the container.
 restic() {
-  repo=""; case "$RESTIC_REPOSITORY" in /*) repo="-v $RESTIC_REPOSITORY:$RESTIC_REPOSITORY" ;; esac
+  # --mount and not -v, which makes an empty folder of root's where the disk should be.
+  local repo=(); case "$RESTIC_REPOSITORY" in /*) repo=(--mount "type=bind,\"src=$RESTIC_REPOSITORY\",\"dst=$RESTIC_REPOSITORY\"") ;; esac
   mkdir -p "$HOME/.cache/restic"
-  # shellcheck disable=SC2086
   docker run --rm --user "$(id -u):$(id -g)" -e RESTIC_REPOSITORY -e RESTIC_PASSWORD_FILE \
     -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e RESTIC_CACHE_DIR=/cache -v "$HOME/.cache/restic:/cache" \
-    -v "$DATA:$DATA:ro" -v "$PWD/secrets:$PWD/secrets:ro" $repo ${target:+-v "$target:$target"} \
+    -v "$DATA:$DATA:ro" -v "$PWD/secrets:$PWD/secrets:ro" ${repo[@]+"${repo[@]}"} ${target:+-v "$target:$target"} \
     restic/restic:0.18.1 "$@"
+}
+
+# Before anything else: the disk is there, and no lock is left by a power cut, which would refuse every later backup.
+# Plain unlock keeps the lock of a backup still running (less than 30 min old, renewed every 5).
+ready() {
+  case "$RESTIC_REPOSITORY" in /*) [ -e "$RESTIC_REPOSITORY/config" ] ||
+    { echo "The backup folder $RESTIC_REPOSITORY is not there, or is empty: is the disk plugged in?" >&2; exit 1; } ;; esac
+  restic unlock
 }
 
 # on_board <owner> <list of erased recordings>: is one of them still in their dashboard? dashboard.py takes it out
@@ -61,11 +69,15 @@ same() {
 
 case "${1:-backup}" in
   init)
+    # Not -p: only the last folder is made, never the place of a disk that is absent.
+    case "$RESTIC_REPOSITORY" in /*) [ -d "$RESTIC_REPOSITORY" ] || mkdir "$RESTIC_REPOSITORY" ||
+      { echo "The backup folder $RESTIC_REPOSITORY cannot be made: is the disk plugged in?" >&2; exit 1; } ;; esac
     [ -s "$RESTIC_PASSWORD_FILE" ] || (umask 077; openssl rand -base64 32 > "$RESTIC_PASSWORD_FILE")
     restic init
     echo "Copy secrets/restic-password to your password manager now."
     ;;
   backup)
+    ready
     # Audio its owner chose to delete, recordings they erased (written by the transcriber): not saved, and
     # taken out of the earlier backups too.
     left_out="$DATA/backup-exclude.txt" now=() before=()
@@ -111,6 +123,7 @@ case "${1:-backup}" in
     ;;
   restore-test)
     # Restores the latest backup in a temporary folder and compares it with the live data.
+    ready
     dir=$(cd "$(mktemp -d)" && pwd -P); target=$dir
     trap 'rm -rf "$dir"' EXIT
     restic restore latest --host bigbro --target "$dir" --include "$DATA/transcripts" --include "$DATA/voices"

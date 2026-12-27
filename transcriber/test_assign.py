@@ -365,6 +365,7 @@ import errno, json, os, sys, types
 fw = types.ModuleType("faster_whisper"); fw.WhisperModel = lambda *a, **k: None; sys.modules["faster_whisper"] = fw
 import transcriber as t
 t.load_diarizer, t.POLL_S, rounds = lambda: None, 0, [0]
+if os.environ["BOOT"]: t.BOOT = os.environ["BOOT"]
 mode, last = sys.argv[1], int(sys.argv[2])
 def sleep(s):
     rounds[0] += 1
@@ -373,7 +374,7 @@ t.time.sleep = sleep
 def process(path, whisper, diarizer, voices, out):
     print("START", path.parent.name, path.stem[-1], flush=True)
     if path.stem[-1] == "1" and path.parent.name == "mia":
-        if mode == "kill": os._exit(137)  # what the kernel does above mem_limit
+        if mode == "kill" and os.environ["BOOT"] != "calm": os._exit(137)  # what the kernel does above mem_limit
         if mode == "stop": os.kill(os.getpid(), 15)  # docker stop
         if mode == "memory": raise MemoryError
         if mode == "bad": raise ValueError("not audio")
@@ -390,7 +391,7 @@ if mode == "full-everywhere":  # not even the count of attempts
     t.write = write
 t.main()
 """
-def queue(mode, starts=1, rounds=3, more=()):
+def queue(mode, starts=1, rounds=3, more=(), boots=None, age=99):
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         for f in ("mia/1", "mia/2", "zoe/1", *more):
@@ -398,21 +399,51 @@ def queue(mode, starts=1, rounds=3, more=()):
             path = d / "inbox" / owner / f"2026-12-20_09-00-00 {n}.m4a"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"x")
-            os.utime(path, (datetime.now().timestamp() - 99,) * 2)
+            os.utime(path, (datetime.now().timestamp() - age,) * 2)
         started = []
-        for _ in range(starts):
+        for boot in boots or [""] * starts:
             r = subprocess.run([sys.executable, "-c", CHILD, mode, str(rounds)], capture_output=True, text=True, timeout=60,
-                               env={**os.environ, "DATA_DIR": str(d), "DEFAULT_OWNER": "mia", "PYTHONPATH": str(Path(__file__).parent)})
+                               env={**os.environ, "DATA_DIR": str(d), "DEFAULT_OWNER": "mia", "BOOT": boot, "PYTHONPATH": str(Path(__file__).parent)})
             assert r.returncode in (0, 137), r.stderr
             started.append([line[6:] for line in r.stdout.splitlines() if line.startswith("START")])
         there = lambda top: sorted(f"{p.parent.name}/{p.stem[-1]}" for p in (d / top).glob("*/*.m4a"))
         why = "".join(p.read_text() for p in d.glob("failed/*/*.error.txt"))
         assert not list(d.rglob("*.tmp"))
         left = json.loads((d / "attempts.json").read_text()) if (d / "attempts.json").exists() else {}
+        left.pop("boot", None)
         return started, there("inbox"), there("done"), there("failed"), why, left
 started, *files, why, left = queue("kill", starts=4)  # 3 restarts by Docker
 assert files == [[], ["mia/2", "zoe/1"], ["mia/1"]] and "3 attempts" in why and left == {}, (started, files, why)
 assert started == [["mia 1"], ["mia 2", "zoe 1", "mia 1"], ["mia 1"], []], started  # last after its first attempt
+# The same three kills, but it was the power: the part is healthy
+started, *files, why, left = queue("kill", boots=["one", "two", "three", "calm"])
+assert files == [[], ["mia/1", "mia/2", "zoe/1"], []] and left == {}, (started, files, why)
+assert queue("kill", boots=["one", "two", "two", "two", "two"])[3] == ["mia/1"]  # still set aside after a power cut
+assert queue("calm", age=-7200)[2] == ["mia/1", "mia/2", "zoe/1"]  # received while the clock was 2 h ahead
+assert queue("calm", age=5)[1] == ["mia/1", "mia/2", "zoe/1"]  # just received: may still be growing
+with tempfile.TemporaryDirectory() as d:
+    boot, T.DATA, T.INBOX, T.DONE = T.BOOT, Path(d), Path(d) / "inbox", Path(d) / "done"
+    part = T.INBOX / "mia/2026-12-20_09-00-00 1.m4a"
+    key, counts = str(part.relative_to(T.INBOX)), T.DATA / "attempts.json"
+    part.parent.mkdir(parents=True)
+    part.write_bytes(b"x")
+    T.BOOT, seen = "one", []
+    T.handle("mia", part, {key: 1}, lambda: seen.append(counts.read_text()))
+    counts.write_text(seen[0])
+    assert {k: n for k, n in json.loads(seen[0]).items() if isinstance(n, int)} == {key: 2}  # how the earlier version reads it
+    assert T.read_attempts() == {key: 2}
+    T.BOOT = None  # cannot be read: as before
+    assert T.read_attempts() == {key: 2}
+    T.BOOT = "two"
+    assert T.read_attempts() == {}
+    counts.write_text(json.dumps({key: 2}))  # written by the earlier version
+    assert T.read_attempts() == {key: 2}
+    for damaged in ("", "{", "[]", "3", "null", '"boot"', "\0" * 40):
+        counts.write_text(damaged)
+        assert T.read_attempts() == {}, damaged
+    counts.write_bytes(b"\xff\xfe")
+    assert T.read_attempts() == {}
+    T.BOOT = boot
 started, *files, why, left = queue("full", rounds=9)
 assert files == [[], ["mia/1", "mia/2", "zoe/1"], []] and len(started[0]) == 12 and left == {}, (started, files)
 assert queue("full", rounds=6)[1:4] == (["mia/1", "mia/2", "zoe/1"], [], [])  # after three tries, all still waiting

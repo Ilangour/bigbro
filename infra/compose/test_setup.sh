@@ -48,7 +48,7 @@ F
 fake tailscale <<'F'
 #!/bin/sh
 [ ! -f "$HOME/state/signed-out" ] || exit 1
-[ "$1" = status ] && printf '%s\n' '{' '  "BackendState": "Running",' '  "DNSName": "test.example.ts.net."' '}'
+[ "$1" = status ] && printf '%s\n' '{' '  "BackendState": "Running",' '  "Self": {' "$(cat "$HOME/state/expiry" 2>/dev/null)" '    "DNSName": "test.example.ts.net."' '  }' '}'
 exit 0
 F
 fake curl <<'F'
@@ -94,6 +94,13 @@ for n in 5 100 60000; do
   is "log of $n lines: ready" "$(tail -n 1 "$T/out")" "READY: scan the QR code with the BigBro app."
   is "log of $n lines: no wait" "$(times 'Models:')" 0
 done
+
+is "Tailscale without an end: nothing said" "$(times 'sign this computer out')" 0
+
+fresh; echo '    "KeyExpiry": "2027-06-24T10:00:00Z",' > "$T/state/expiry"; run "$C/setup.sh"
+has "the day Tailscale signs out" "Tailscale will sign this computer out on 2027-06-24:"
+has "what to do" 'https://login.tailscale.com/admin/machines, this computer, its "..." menu, "Disable key expiry".'
+is "and READY is still the last line" "$(tail -n 1 "$T/out")" "READY: scan the QR code with the BigBro app."
 
 fresh; echo "INFO Watching /data/inbox every 30 s" > "$T/state/old-log"; echo 3 > "$T/state/ready-after"; run "$C/setup.sh"
 is "'Watching' from before a restart is not ready" "$(times 'Models:')" 3

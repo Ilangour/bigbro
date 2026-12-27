@@ -8,6 +8,10 @@ setting() {
 for TS in tailscale /Applications/Tailscale.app/Contents/MacOS/Tailscale tailscale.exe ''; do
   [ -z "$TS" ] || ! command -v "$TS" >/dev/null || break
 done
+# The day Tailscale signs this computer out (2027-06-24), unless "Disable key expiry" was chosen: then nothing.
+key_expiry() {
+  [ -z "$TS" ] || "$TS" status --json --peers=false 2>/dev/null | sed -n 's/.*"KeyExpiry": *"\([0-9-]*\)T.*/\1/p' | head -n 1
+}
 # Full name of this machine (machine.tailnet.ts.net): the app only allows plain HTTP to *.ts.net,
 # where Tailscale already encrypts everything. Fails if Tailscale is missing or not connected.
 ts_host() {

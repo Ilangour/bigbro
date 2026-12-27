@@ -11,10 +11,12 @@ echo "DATA_DIR=$D" > "$C/.env"  # read there, as docker compose does
 unset DATA_DIR DEFAULT_OWNER
 export DOCKER_CONFIG=${DOCKER_CONFIG:-$HOME/.docker} HOME=$T/home TMPDIR=$T/tmp RESTIC_REPOSITORY=$T/repo
 docker=$(command -v docker) || exit 2
-# The real docker, each backup being made one night later. When a test asks for it, "rewrite" fails or a restored
-# file is altered.
+# The real docker, each backup being made one night later, on a computer that keeps its name. When a test asks for it,
+# "rewrite" fails or a restored file is altered. With an s3 repository, nothing runs: the command is written down.
 cat > "$T/bin/docker" <<F
 #!/bin/sh
+case \$RESTIC_REPOSITORY in s3:*) echo "\$*" >> "$T/s3"; exit ;; esac
+case "\$1" in run) shift; set -- run --hostname this-pc "\$@" ;; esac
 case " \$* " in
   *" rewrite "*) [ ! -f "$T/no-rewrite" ] || exit 1 ;;
   *" backup --host "*) echo >> "$T/nights"; set -- "\$@" --time "2026-12-\$((10 + \$(wc -l < "$T/nights"))) 03:17:00" ;;
@@ -115,4 +117,51 @@ is "not taken for cleaned" "$([ -e "$done" ] || echo no) $(grep -c 'dashboard of
 echo "[\"$day 2.json\", \"$day 4.json\"]" > "$D/dashboard/zoe/forgotten.json"
 is "dashboard.py has dealt with it" "$(run)" 0
 is "cleaned" "$([ ! -e "$done" ] || echo yes)" yes
+
+# A power cut during "check", which locks out everyone else. restic takes a lock for dead when it is 30 min old, or at
+# once when its process no longer exists on the computer of the same name. The hour is inside the encrypted lock, and a
+# container has no clock of its own: so the tests use the second case. The 200 processes give restic a number
+# that the one looking at the lock, number 1 in its container, does not have.
+# restic writes a lock as <name>-tmp-<number>, which blocks nothing, then renames it: wait for the whole name.
+power_cut() {  # <name of the computer>
+  # shellcheck disable=SC2016
+  "$docker" run --rm --hostname "$1" --user "$(id -u):$(id -g)" -e RESTIC_REPOSITORY -e RESTIC_PASSWORD_FILE=/s/restic-password \
+    -v "$C/secrets:/s:ro" -v "$T/repo:$T/repo" --entrypoint sh restic/restic:0.18.1 -c '
+      for i in $(seq 200); do /bin/true; done
+      restic --no-cache --limit-download 1 check --read-data & pid=$!
+      for i in $(seq 300); do ! ls "$RESTIC_REPOSITORY/locks" | grep -qv tmp || break; sleep 0.1; done
+      kill -9 $pid' > /dev/null 2>&1
+}
+locks() { find "$T/repo/locks" -type f | wc -l | tr -d ' '; }
+power_cut this-pc; rm "$D/.last-backup"
+is "a power cut left a lock" "$(locks)" 1
+is "the next backup" "$(run) $([ -e "$D/.last-backup" ] && echo saved) $(locks)" "0 saved 0"
+power_cut this-pc
+is "and a restore test" "$(run restore-test) $(locks)" "0 0"
+power_cut another-pc; rm "$D/.last-backup"
+is "the recent lock of another computer still blocks" "$([ "$(run)" != 0 ] && echo refused) $(locks) $(ls "$D/.last-backup" 2> /dev/null)" "refused 1 "
+rm "$T"/repo/locks/*
+
+# The disk is not plugged in
+touch "$D/.last-backup"; touch -r "$C/.env" "$D/.last-backup"
+mkdir "$T/media"; mv "$T/repo" "$T/unplugged"; before=$(find "$T/media" "$D" | sort)
+export RESTIC_REPOSITORY=$T/media/disk/bigbro
+for what in backup restore-test init; do
+  is "disk absent, $what: exit code" "$(run $what)" 1
+  is "disk absent, $what: said" "$(grep -c "^The backup folder $RESTIC_REPOSITORY .*is the disk plugged in?$" "$T/log")" 1
+done
+is "nothing made in its place" "$(find "$T/media" "$D" | sort)" "$before"
+is "not called a success" "$([ "$D/.last-backup" -nt "$C/.env" ] || echo no)" no
+# Plugged in: a folder that is not there yet, then one that is, then an empty one left by the earlier version
+mkdir -p "$T/media/disk"; export RESTIC_REPOSITORY="$T/media/disk/My, backups"
+is "init makes the last folder, whatever its name" "$(run init) $([ -s "$RESTIC_REPOSITORY/config" ] && echo made)" "0 made"
+is "a backup there" "$(run)" 0
+export RESTIC_REPOSITORY=$T/media/disk/bigbro; mkdir "$RESTIC_REPOSITORY"
+is "an empty folder is no backup" "$(run) $(find "$RESTIC_REPOSITORY" -mindepth 1)" "1 "
+
+export RESTIC_REPOSITORY=s3:https://s3.example.invalid/bigbro
+is "object storage: init" "$(run init)" 0
+is "object storage: a backup" "$(run)" 0
+is "nothing mounted, no folder made" "$(grep -c -- '--mount' "$T/s3") $(find "$C" -name 's3:*')" "0 "
+is "unlocked before the first reading" "$(sed 's/.*0.18.1 //' "$T/s3" | cut -d ' ' -f 1 | tr '\n' ' ')" "init unlock snapshots backup forget prune check "
 exit $bad

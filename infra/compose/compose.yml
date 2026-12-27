@@ -2,8 +2,12 @@
 # Listens on 127.0.0.1 only, never on the local network. Reachable from the tailnet with
 #   tailscale serve --bg --tcp 8090 tcp://localhost:8090
 # (not needed on Linux in Tailscale userspace mode, which already forwards to 127.0.0.1).
+# Docker keeps the logs without any limit by default. This driver keeps 100 MB for each service.
+x-logs: &logs
+  driver: local
 services:
   webdav:
+    logging: *logs
     build: ../../webdav
     user: "${UID:-1000}:${GID:-1000}"
     volumes:
@@ -19,6 +23,7 @@ services:
   # Transcribes each stable recording in data/inbox (faster-whisper + pyannote, CPU).
   # No port exposed.
   transcriber:
+    logging: *logs
     build: ../../transcriber
     user: "${UID:-1000}:${GID:-1000}"
     environment:
@@ -37,6 +42,7 @@ services:
 
   # Search index (derived from data/transcripts, can be rebuilt). No port published.
   db:
+    logging: *logs
     image: pgvector/pgvector:0.8.7-pg17-bookworm
     environment:
       POSTGRES_USER: bigbro
@@ -56,6 +62,7 @@ services:
   # Indexes the transcripts (bge-m3 embeddings, CPU) and serves search to Claude Code (MCP).
   # Only published port: 127.0.0.1:8091, protected by the secrets/mcp-token token.
   rag:
+    logging: *logs
     build: ../../rag
     user: "${UID:-1000}:${GID:-1000}"
     depends_on:

@@ -58,6 +58,8 @@ stays on this computer. If they agree and Claude Code is signed in here with the
 ## 6. Before you leave
 - The computer must be on and awake to transcribe (a closed laptop sleeps). When it is off, recordings wait on the phone. Offer to turn off sleep
   while plugged in, and to start Docker and Tailscale at login.
+- If `setup.sh` printed the day Tailscale signs this computer out, tell them: from that day the phone no longer finds
+  it. "Disable key expiry" (the link is printed) avoids it. It is a security choice of their account: they decide and do it.
 - Remind them that the people they record must agree to it (README, "Data and privacy").
 - Sum up in five lines: what is installed, where the data is (`data/`), how to stop (`docker compose stop` in
   `infra/compose`), how to update (`git pull`, then `setup.sh` again),
