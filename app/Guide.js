@@ -12,14 +12,15 @@ const TAILSCALE = Platform.OS === 'ios'
   ? 'https://apps.apple.com/app/tailscale/id1470499037'
   : 'https://play.google.com/store/apps/details?id=com.tailscale.ipn';
 
+// status: what the PC answered, null if it did not.
 export async function checkPc({ url, user, password }) {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 10000);
   try {
     const r = await fetch(url, { headers: { Authorization: basicAuth(user, password) }, signal: abort.signal });
-    return pcState(r.status);
+    return { ...pcState(r.status), status: r.status };
   } catch {
-    return pcState(null);
+    return { ...pcState(null), status: null };
   } finally {
     clearTimeout(timer);
   }

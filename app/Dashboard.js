@@ -8,7 +8,7 @@ import { Directory, File } from 'expo-file-system';
 import { accountDir } from './account';
 import { applyActs, editAct, fromTicks, nameAct, newActs, stateAct, toSend, unheard } from './actions';
 import {
-  accountId, agenda, awaitedFrom, basicAuth, dayLabel, daysTo, dueChoices, dueLabel, dueShort, matches, news, openMark, outcome, peopleOf, saidLabel, shortDate, snapshot, speakerName, timeline, typedDay, uploadUrl,
+  accountId, agenda, awaitedFrom, basicAuth, dayLabel, daysTo, dueChoices, dueLabel, dueShort, matches, news, NO_PC, openMark, outcome, peopleOf, saidLabel, shortDate, snapshot, speakerName, timeline, typedDay, uploadUrl,
 } from './logic';
 import { tagOf, unchanged } from './kept';
 import { Day, DayHead, Results, SearchBox, useApi } from './Days';
@@ -35,7 +35,7 @@ function writeActs(p, list) {
 
 // Sent once per launch: the PC may have it and not have read it yet.
 const accepted = new Set(), sending = new Set();
-async function sendActs(p) {
+async function sendActs(p, shown) { // shown(): is p still the account shown? Reading its folder would bring it back once it has left
   const id = accountId(p);
   if (sending.has(id)) return; // it reads the folder again before it ends
   sending.add(id);
@@ -51,6 +51,7 @@ async function sendActs(p) {
           });
           if (!outcome(r.status).done) return; // in order, or not at all: at the next load
           accepted.add(a.id);
+          if (!shown()) return;
         } finally { clearTimeout(timer); }
       }
     }
@@ -69,12 +70,13 @@ export function useDashboard(pairing) {
   current.current = id;
   const { data, acts, seen, error } = state.id === id ? state : { data: null, acts: [], seen: null, error: null };
   const [loading, setLoading] = useState(false);
+  const send = () => sendActs(pairing, () => current.current === id);
 
   const load = useCallback(async (quiet) => {
     if (!pairing) return;
     const setError = (error) => setState((s) => (s.id === id && s.error !== error ? { ...s, error } : s));
     if (quiet !== true) setLoading(true); // no spinner when it refreshes by itself
-    sendActs(pairing);
+    send();
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 15000);
     try {
@@ -98,7 +100,7 @@ export function useDashboard(pairing) {
       } catch { saved = false; } // phone full: shown all the same, the decisions stay on the phone, and the next load reads everything
       setState((s) => (s.id === id ? { ...s, data: d, acts: unheard(d, s.acts), error: null, etag: saved ? etag : null } : s));
     } catch (e) {
-      setError(/^(Le PC|Identifiant)/.test(e.message) ? e.message : 'PC injoignable. Vérifie que Tailscale est actif.');
+      setError(/^(Le PC|Identifiant)/.test(e.message) ? e.message : NO_PC);
     } finally {
       clearTimeout(timer);
       setLoading(false);
@@ -119,7 +121,7 @@ export function useDashboard(pairing) {
     try {
       const acts = writeActs(pairing, list);
       setState((s) => (s.id === id ? { ...s, acts: [...s.acts, ...acts] } : s));
-      sendActs(pairing);
+      send();
       return acts;
     } catch {
       setState((s) => (s.id === id ? { ...s, error: 'Ton choix n’a pas pu être gardé. Vérifie la place libre sur ce téléphone.' } : s));
@@ -215,7 +217,7 @@ const hue = (name) => [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 36
 function Avatar({ name, size = 24, overlap }) {
   const h = hue(name);
   return (
-    <View style={[s.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: `hsl(${h}, 26%, 24%)` }, overlap && s.overlap]}>
+    <View {...SILENT} style={[s.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: `hsl(${h}, 26%, 24%)` }, overlap && s.overlap]}>
       <Text style={{ color: `hsl(${h}, 50%, 82%)`, fontSize: size * 0.42, fontWeight: '600' }}>{name[0].toUpperCase()}</Text>
     </View>
   );
@@ -233,7 +235,11 @@ const Tap = ({ style, on, children, ...rest }) => (
     {({ pressed }) => <>{pressed && !on && <View style={s.touched} />}{children}</>}
   </Pressable>
 );
-const TextButton = ({ label, style, ...rest }) => <Tap style={[s.textButton, style]} {...rest}><Text style={s.link}>{label}</Text></Tap>;
+// A ground, or it would pass for a heading; not where a chevron already tells that it leads to another page.
+const TextButton = ({ label, style, ...rest }) => {
+  const chevron = /^‹|›$/.test(label);
+  return <Tap on={!chevron} style={[!chevron && s.chip, s.textButton, style]} {...rest}><Text style={chevron ? s.link : s.chipText}>{label}</Text></Tap>;
+};
 
 const Dot = ({ color, size = 8 }) => <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color }} />;
 
@@ -250,6 +256,26 @@ function Box({ checked }) {
   return <View {...SILENT} style={[s.box, checked && s.boxOn]}>{checked && <Animated.Text style={[s.tick, { transform: [{ scale: grow }] }]}>✓</Animated.Text>}</View>;
 }
 
+// What was said, a link to these words.
+function Said({ text, source, open, style }) {
+  const { fontScale } = useWindowDimensions();
+  const size = 12 * Math.min(fontScale, 1.6);
+  return (
+    <Tap onPress={() => open({ day: source.date, from: source.time, find: source.text })} style={[s.source, style]} accessibilityRole="link" accessibilityLabel={`${text}, lire ce qui a été dit`}>
+      <Image source={require('./assets/icons/quote-on.png')} style={[{ width: size, height: size }, middle(size, fontScale)]} tintColor={C.dim} fadeDuration={0} {...SILENT} />
+      <Text style={[s.meta, s.shrink]}>{text}</Text>
+    </Tap>
+  );
+}
+const middle = (size, fontScale) => ({ marginTop: Math.max(0, (T.small.lineHeight * fontScale - size) / 2) }); // of the first line
+const canRead = (source) => !!(source?.date && source.time);
+
+// What a decision replaced.
+function Earlier({ b, open }) {
+  const text = `${saidLabel(b, b.lean ? 'Avant, dit' : 'Avant, décidé')} : ${b.text}`;
+  return canRead(b.source) ? <Said text={text} source={b.source} open={open} style={s.earlier} /> : <Text style={[s.meta, s.earlierText]}>{text}</Text>;
+}
+
 // A task, an awaited item, a decision. First line: its text, and alone at the right when it is due. Second line: where
 // it comes from (project, `kind`), and at the right when it was said, a link to these words: two dates that never look alike.
 // The row and the link are two separate targets, side by side for a screen reader. `more`: opens the other choices;
@@ -260,20 +286,17 @@ function Item({ text, p, kind, due, said, source, open, onPress, role = 'button'
   const { fontScale } = useWindowDimensions();
   const large = fontScale > 1.15; // then everything is stacked
   const whole = large || wrap; // the second line is never cut
-  const middle = (size) => ({ marginTop: Math.max(0, (T.small.lineHeight * fontScale - size) / 2) }); // of the first line
-  const icon = 12 * Math.min(fontScale, 1.6);
+  const below = large || due?.long; // the due date
   const quiet = onPress ? SILENT : {};
-  const when = due && <View {...quiet} style={!large && s.due}><Text style={[s.dueText, due.late && s.late, large && s.stacked]} accessibilityLabel={due.spoken}>{due.text}</Text></View>;
+  const when = due && <View {...quiet} style={!below && s.due}><Text style={[s.dueText, due.late && s.late, below && s.stacked]} accessibilityLabel={due.spoken}>{due.text}</Text></View>;
   const facts = (p || kind) && (
     <View {...quiet} style={[s.facts, !large && s.flex]}>
-      {p && <View style={[s.dot, middle(8)]}><Dot color={p.color} /></View>}
+      {p && <View style={[s.dot, middle(8, fontScale)]}><Dot color={p.color} /></View>}
       <Text style={[s.meta, s.shrink]} numberOfLines={whole ? undefined : 1}>{(whole ? [p?.name, kind] : [p?.name ?? kind]).filter(Boolean).join(', ')}</Text>
       {p && kind && !whole && <Text style={s.meta}>, {kind}</Text>}
     </View>
   );
-  const linked = source?.date && source?.time;
   if (editing && edit && !struck) return edit(() => { drafts.delete(draft); setEditing(false); });
-  const words = <><Image source={require('./assets/icons/quote-on.png')} style={[{ width: icon, height: icon }, middle(icon)]} tintColor={C.dim} fadeDuration={0} {...SILENT} /><Text style={s.meta}>{said}</Text></>;
   return (
     <Animated.View style={style}>
       <View style={s.item}>
@@ -285,14 +308,12 @@ function Item({ text, p, kind, due, said, source, open, onPress, role = 'button'
         <View style={s.flex} pointerEvents="box-none">
           <View style={s.top} pointerEvents="box-none">
             <View {...quiet} style={s.flex}><Text style={[s.itemText, struck && s.struck]} numberOfLines={lines}>{text}</Text></View>
-            {!large && when}
+            {!below && when}
           </View>
-          {large && when}
-          <View style={large ? s.stack : s.under} pointerEvents="box-none">
+          {below && when}
+          <View style={large ? s.stack : [s.under, right && s.level]} pointerEvents="box-none">
             {facts}
-            {right ?? (linked ? (
-              <Tap onPress={() => open({ day: source.date, from: source.time, find: source.text })} style={s.source} accessibilityRole="link" accessibilityLabel={`${said}, lire ce qui a été dit`}>{words}</Tap>
-            ) : !!said && <View {...quiet} style={s.unlinked}><Text style={s.meta}>{said}</Text></View>)}
+            {right ? <View>{right}</View> : (canRead(source) ? <Said text={said} source={source} open={open} /> : !!said && <View {...quiet} style={s.unlinked}><Text style={s.meta}>{said}</Text></View>)}
           </View>
         </View>
         {more && struck && <View style={s.more} />}
@@ -318,6 +339,7 @@ function Item({ text, p, kind, due, said, source, open, onPress, role = 'button'
 // The words and the due date of a task, in the place of its row. The fields keep the value they opened with: a value
 // sent back at each letter loses some.
 function Correct({ t, p, draft, save, onClose }) {
+  const { fontScale } = useWindowDimensions();
   const soon = dueChoices(), dated = daysTo(t.due_on) !== null, far = dated && !soon.some(([d]) => d === t.due_on);
   const [touched, setTouched] = useState(() => drafts.get(draft) ?? {});
   const touch = (x) => { if (drafts.has(draft)) { drafts.set(draft, { ...drafts.get(draft), ...x }); setTouched(drafts.get(draft)); } }; // else just closed
@@ -343,9 +365,10 @@ function Correct({ t, p, draft, save, onClose }) {
           return <Tap key={String(d)} on onPress={() => choose(d)} style={[s.chip, on && s.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: on }}><Text style={[s.chipText, on && s.chipTextOn]}>{label}</Text></Tap>;
         })}
       </View>
+      {/* The field is wide enough for its hint and a whole date: one that changes width at the first letter loses it. */}
       <View style={s.otherDay}>
         <Text style={s.meta}>Autre date</Text>
-        <TextInput ref={field} {...typing('other')} placeholder="ex. 12/01" placeholderTextColor={C.dim} selectTextOnFocus={start.goesOn !== 'other'} style={[s.search, s.dayField]} keyboardType="numbers-and-punctuation" maxLength={10}
+        <TextInput ref={field} {...typing('other')} placeholder="ex. 12/01" placeholderTextColor={C.dim} selectTextOnFocus={start.goesOn !== 'other'} style={[s.search, { minWidth: 140 * Math.max(1, fontScale / 1.3) }]} keyboardType="numbers-and-punctuation" maxLength={10}
           autoCorrect={false} returnKeyType="done" cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Autre date, le jour puis le mois" />
         <Text style={[s.meta, s.shrink, wrong && s.wrong]} accessibilityLiveRegion="polite">{due && other.trim() ? dueLabel(due) : wrong && other.trim().length > 4 ? 'Cette date n’existe pas.' : ''}</Text>
       </View>
@@ -381,7 +404,7 @@ function Gone({ items, older, label, verb, ticks, within }) {
   if (!items.length) return null;
   return (
     <>
-      <TextButton label={`${shown ? 'Masquer' : 'Voir'} ${label} (${items.length + older})`} onPress={() => setShown(!shown)} accessibilityState={{ expanded: shown }} />
+      <TextButton label={`${shown ? 'Masquer' : 'Voir'} ${label} (${items.length + older})`} onPress={() => setShown(!shown)} style={s.gone} accessibilityState={{ expanded: shown }} />
       {shown && items.map(({ t, p }, i) => ( // the finished tasks of older PCs have only a text and a date: they stay
         <Item key={rowKey(p, t) + i} text={t.what} struck p={within ? undefined : p} kind={saidLabel({ date: t.date }, verb)}
           right={t.since && <PutBack p={p} t={t} ticks={ticks} />} />
@@ -498,7 +521,7 @@ function Projects({ data, ticks, query, open }) {
         {!!summary && <Text style={s.state} numberOfLines={2}>{summary}</Text>}
         <View style={s.line}>
           <Text style={[s.meta, s.flex]}>{figures || 'Rien en attente'}</Text>
-          <View style={s.faces}>{people.slice(0, 4).map((n, i) => <Avatar key={n} name={n} size={20} overlap={i > 0} />)}
+          <View {...SILENT} style={s.faces}>{people.slice(0, 4).map((n, i) => <Avatar key={n} name={n} size={20} overlap={i > 0} />)}
             {people.length > 4 && <Text style={s.others}>+{people.length - 4}</Text>}</View>
         </View>
       </Tap>
@@ -540,7 +563,7 @@ function Project({ p, ticks, reading }) {
       {p.decisions.map((d) => (
         <View key={d.date + d.text}>
           <Item text={d.text} said={saidLabel(d, d.lean ? 'pas encore tranché, dit' : 'décidé')} source={d.source} open={open} />
-          {d.before?.map((b, i) => <Text key={i} style={s.earlier}>{saidLabel(b, b.lean ? 'Avant, dit' : 'Avant, décidé')} : {b.text}</Text>)}
+          {d.before?.map((b, i) => <Earlier key={i} b={b} open={open} />)}
         </View>
       ))}
 
@@ -549,7 +572,7 @@ function Project({ p, ticks, reading }) {
         <Tap key={n} on onPress={() => open({ person: n })} style={s.chip}><Avatar name={n} size={20} /><Text style={s.chipText}>{n}</Text></Tap>
       ))}</View>
 
-      <Heading count={p.episodes.length}>Discussions</Heading>
+      {p.episodes.length > 0 && <Heading count={p.episodes.length}>Discussions</Heading>}
       {latest.map(([day, eps]) => (
         <View key={day}><Text style={s.day}>{dayLabel(day)}</Text>
           {eps.map(({ e }) => <Episode key={e.start + e.title} e={e} color={p.color} reading={reading} />)}</View>
@@ -580,12 +603,12 @@ const FULL_DAYS = 3; // the latest days show their discussions, the others only 
 
 function Talks({ talks, folded, reading }) {
   const [shown, setShown] = useState(false);
-  if (folded && !shown) return <TextButton label={`${talks.length} discussion${talks.length > 1 ? 's' : ''}`} onPress={() => setShown(true)} accessibilityState={{ expanded: false }} />;
+  if (folded && !shown) return <TextButton label={`${talks.length} discussion${talks.length > 1 ? 's' : ''}`} onPress={() => setShown(true)} style={s.folded} accessibilityState={{ expanded: false }} />;
   return talks.map(({ e, p }) => <Episode key={p.id + e.start + e.title} e={e} color={p.color} projectName={p.name} reading={reading} />);
 }
 
 // Every day with speech, or with a discussion in the dashboard, latest first.
-function Days({ data, api, pairing, query, setQuery, reading }) {
+function Days({ data, api, pairing, field, query, setQuery, reading }) {
   const { open, place } = reading;
   const talks = new Map(data ? timeline(data.projects) : []);
   const spoken = new Map([...(api.data?.days ?? []), ...(api.data?.silent_days ?? [])].map((d) => [d.day, d]));
@@ -593,7 +616,7 @@ function Days({ data, api, pairing, query, setQuery, reading }) {
   const [latest, before] = useRoom(place, days);
   return (
     <>
-      <SearchBox query={query} setQuery={setQuery} label="Chercher dans tout ce qui a été dit" />
+      <View style={s.searchDays}><SearchBox field={field} query={query} setQuery={setQuery} label="Chercher dans tout ce qui a été dit" /></View>
       {query.trim().length > 1 ? <Results pairing={pairing} query={query} open={open} /> : (
         <>
           {api.error && <Text style={s.stale}>{api.error}</Text>}
@@ -631,7 +654,7 @@ function CorrectName({ name, others, rename }) {
     const known = others.find((n) => sameName(n, next));
     if (known) { Keyboard.dismiss(); start.current = next; setAsking(known); } else rename(next);
   };
-  if (typed === null) return <TextButton label="Corriger le nom" onPress={() => { start.current = name; setTyped(name); }} />;
+  if (typed === null) return <TextButton label="Corriger le nom" onPress={() => { start.current = name; setTyped(name); }} style={s.apart} />;
   if (asking) {
     return (
       <View style={s.correct}>
@@ -665,7 +688,7 @@ function Person({ data, name, ticks, act, rename, reading }) {
     <>
       <View style={[s.line, s.gapBelow]}><Avatar name={x.name} size={48} /><Text style={s.title} accessibilityRole="header">{x.name}</Text></View>
       {heard.map((n) => (
-        <View key={n} style={s.line}>
+        <View key={n} style={[s.line, s.apart]}>
           <Text style={[s.meta, s.shrink]}>Aussi entendu : {n}</Text>
           <TextButton label="Séparer" onPress={() => act([nameAct(n, null)])} accessibilityLabel={`Séparer ${n} de ${x.name}`} />
         </View>
@@ -679,7 +702,7 @@ function Person({ data, name, ticks, act, rename, reading }) {
       {!x.awaited.length && <Text style={s.meta}>Rien pour le moment.</Text>}
       {x.awaited.map(({ t, p }) => <Task key={rowKey(p, t)} t={t} p={p} ticks={ticks} open={open} />)}
       {x.episodes.length > 0 && <Heading count={x.episodes.length}>Échanges</Heading>}
-      {latest.map(({ e, p }) => <View key={e.date + e.start + e.title}><Text style={s.day}>{dayLabel(e.date)}</Text><Episode e={e} color={p.color} projectName={p.name} reading={reading} /></View>)}
+      {latest.map(({ e, p }, i) => <View key={e.date + e.start + e.title}>{e.date !== latest[i - 1]?.e.date && <Text style={s.day}>{dayLabel(e.date)}</Text>}<Episode e={e} color={p.color} projectName={p.name} reading={reading} /></View>)}
       {before('Voir les échanges d’avant')}
     </>
   );
@@ -695,6 +718,7 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
   const paired = !!pairing;
   const [query, setQuery] = useState('');
   const [words, setWords] = useState('');
+  const field = useRef(null); // of the search on screen
   const [pulled, setPulled] = useState(false);
   const api = useApi(pairing, 'days');
   const ticks = useTicks(store);
@@ -762,12 +786,16 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
   }, []);
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (!trail.length) return false;
-      back();
+      if (trail.length) { back(); return true; }
+      const [typed, setTyped] = { activity: [words, setWords], projects: [query, setQuery] }[tab] ?? [];
+      if (!typed) return false;
+      field.current?.clear();
+      setTyped('');
+      scroll.current?.scrollTo({ y: 0, animated: false }); // the results could be scrolled far
       return true;
     });
     return () => sub.remove();
-  }, [trail, setTrail]);
+  }, [trail, setTrail, tab, words, query]);
 
   // The board moved: there may be a new day to read.
   const updated = useRef(data?.updated);
@@ -791,7 +819,7 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
           </Tap>
         )}
         {!page && tab === 'activity' && paired ? (
-          <Days data={data} api={api} pairing={pairing} query={words} setQuery={setWords} reading={reading} />
+          <Days data={data} api={api} pairing={pairing} field={field} query={words} setQuery={setWords} reading={reading} />
         ) : !data ? (
           <View style={s.welcome}>
             <Text style={s.lead}>{!paired ? 'Relie BigBro à ton PC pour voir tes projets, tes tâches et tes discussions.' : loading ? 'Chargement…' : error}</Text>
@@ -805,8 +833,7 @@ export default function Dashboard({ tab, trail, setTrail, store, pairing, onPair
           <>
             {tab === 'projects' && (
               <>
-                {data.projects.length > 0 && <TextInput value={query} onChangeText={setQuery} placeholder="Chercher un projet, une personne, un mot"
-                  placeholderTextColor={C.dim} style={s.search} clearButtonMode="while-editing" autoCorrect={false} cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Chercher" />}
+                {data.projects.length > 0 && <SearchBox field={field} query={query} setQuery={setQuery} label="Chercher un projet, une personne, un mot" style={s.search} />}
                 {!query.trim() && <Morning data={data} seen={seen} markSeen={markSeen} ticks={ticks} open={open} />}
                 <Projects data={data} ticks={ticks} query={query} open={open} />
                 {!!data.updated && <Text style={s.updated}>À jour des discussions du {shortDate(data.updated.slice(0, 10))}, {data.updated.slice(11, 16)}</Text>}
@@ -843,7 +870,11 @@ const s = StyleSheet.create({
   link: { ...T.body, color: C.text, fontWeight: '600' },
   textButton: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' },
   before: { marginTop: 16 },
-  search: { minHeight: 44, borderRadius: 10, backgroundColor: C.raised, color: C.text, fontSize: T.body.fontSize, paddingHorizontal: 16, paddingVertical: 8 },
+  gone: { marginTop: 8 },
+  folded: { marginTop: 4 },
+  apart: { marginBottom: 8 },
+  searchDays: { marginBottom: 6 },
+  search: { minHeight: 44, borderRadius: 10, borderWidth: 1, borderColor: C.box, backgroundColor: C.raised, color: C.text, fontSize: T.body.fontSize, paddingHorizontal: 15, paddingVertical: 7 },
   project: { paddingVertical: 12, gap: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: C.line2 },
   target: { position: 'absolute', top: 0, bottom: 0, left: -8, right: -8 },
   touched: { position: 'absolute', top: 0, bottom: 0, left: -8, right: -8, borderRadius: 8, backgroundColor: C.raised },
@@ -878,12 +909,14 @@ const s = StyleSheet.create({
   under: { flexDirection: 'row', columnGap: 12 },
   stack: { alignItems: 'flex-start' },
   dot: { marginRight: 8 },
-  facts: { flexDirection: 'row', alignSelf: 'flex-start', paddingTop: 2, paddingBottom: 8 },
+  facts: { flexDirection: 'row', paddingTop: 2, paddingBottom: 8 },
   shrink: { flexShrink: 1 },
   source: { flexDirection: 'row', gap: 4, minWidth: 44, minHeight: 44, marginTop: -8, paddingTop: 10 }, // the target is larger than the text, mostly below it
   unlinked: { paddingTop: 2, paddingBottom: 8 },
-  earlier: { ...T.small, color: C.dim, paddingBottom: 8 }, // what a decision replaced
-  putBack: { marginTop: -10 },
+  earlier: { paddingBottom: 14 }, // the room it has on one line
+  earlierText: { marginTop: 2, paddingBottom: 14 }, // at the same place, without a link
+  level: { alignItems: 'center' },
+  putBack: { marginBottom: 6 }, // level with the words beside it
   more: { width: 44, height: 44, marginTop: -8, marginLeft: -12, marginRight: -20, paddingTop: 11, alignItems: 'center', gap: 3, borderRadius: 8 },
   moreOn: { backgroundColor: C.raised },
   moreDot: { width: 4.5, height: 4.5, borderRadius: 2.25, backgroundColor: C.soft },
@@ -895,16 +928,15 @@ const s = StyleSheet.create({
   struck: { color: C.dim, textDecorationLine: 'line-through' },
   face: { marginTop: -1 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 16, borderRadius: 22, backgroundColor: C.raised },
-  chipText: { ...T.small, color: C.soft },
-  chipOn: { backgroundColor: C.line3 },
-  chipTextOn: { color: C.text, fontWeight: '600' },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 8, maxWidth: '100%', minHeight: 44, paddingVertical: 4, paddingHorizontal: 16, borderRadius: 22, backgroundColor: C.raised },
+  chipText: { ...T.small, color: C.soft, flexShrink: 1 },
+  chipOn: { backgroundColor: C.text }, // as a ticked box
+  chipTextOn: { color: C.bg, fontWeight: '600' },
   otherDay: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
-  dayField: { minWidth: 112 },
   wrong: { color: C.amber },
   save: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 20, borderRadius: 12, backgroundColor: C.text },
   saveOff: { backgroundColor: C.raised },
-  cancel: { paddingHorizontal: 12 },
+  cancel: { borderRadius: 12 }, // as the button beside it
   day: { ...T.small, color: C.dim, fontWeight: '500', marginTop: 16, marginBottom: 4 },
   episode: { flexDirection: 'row', gap: 12, paddingVertical: 8 },
   time: { fontVariant: ['tabular-nums'] },

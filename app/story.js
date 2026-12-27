@@ -98,12 +98,15 @@ export const talksOf = (board, date) => (board?.projects ?? [])
     .map((e) => ({ id: `${p.id}|${e.start}|${e.title}`, e, p, hours: `${clock(e.start)}${e.end ? ` à ${clock(e.end)}` : ''}` })))
   .sort((x, y) => seconds(x.e.start) - seconds(y.e.start));
 
-// What was decided, and what there is to do, since that day: { decided, todo }, lists of { text, source }.
-// A decision replaced since (`before`, the latest first) stays on its day, which shows only its last word on the matter.
+// What was decided, and what there is to do, since that day: { decided, todo }, lists of { text, source, now }.
+// A decision replaced since (`before`, the latest first) stays on its day, which shows only its last word on the matter;
+// `now`: the decision that stands today, when it is another one.
 export function bornOn(board, date) {
   const when = (x) => (x.source?.date === date && x.source.time ? seconds(x.source.time) : Infinity);
-  const pick = (list, day, text) => (board?.projects ?? []).flatMap((p) => (p[list] ?? []).flatMap((x) => [x, ...(x.before ?? [])].find((y) => day(y) === date && !y.lean) ?? []))
-    .sort((a, b) => (when(a) === when(b) ? 0 : when(a) - when(b))).map((x) => ({ text: x[text], source: x.source }));
+  const pick = (list, day, text) => (board?.projects ?? []).flatMap((p) => (p[list] ?? []).flatMap((x) => {
+    const y = [x, ...(x.before ?? [])].find((z) => day(z) === date && !z.lean);
+    return y ? { text: y[text], source: y.source, ...(y[text] !== x[text] && { now: x[text] }) } : [];
+  })).sort((a, b) => (when(a) === when(b) ? 0 : when(a) - when(b)));
   return { decided: pick('decisions', (d) => d.date, 'text'), todo: pick('mine', (t) => t.source?.date ?? t.since, 'what') };
 }
 

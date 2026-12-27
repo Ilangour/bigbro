@@ -212,6 +212,10 @@ test('a due date and the moment it was said cannot be confused', () => {
   assert.deepEqual(dueShort({ due_on: '2026-12-23' }, now), { text: '2 j de retard', late: true, spoken: 'en retard de 2 jours' });
   assert.equal(dueShort({ due: 'mardi', due_on: 'mardi' }, now).text, 'pour mardi');
   assert.equal(dueShort({ due: null }, now), null);
+  const words = (due) => { const x = dueShort({ due }, now); assert.equal(x.spoken, x.text); return x.text; };
+  for (const due of ['avant la fin du mois de janvier', 'd’ici vendredi', 'd\'ici vendredi', 'après les fêtes', 'dans 15 jours', 'dès lundi', 'fin janvier', 'début mars', 'courant mars', 'Avant Noël', 'DÈS LUNDI', 'fin']) assert.equal(words(due), due);
+  assert.deepEqual(['mardi', 'finances', 'dansant', 'débuts'].map(words), ['pour mardi', 'pour finances', 'pour dansant', 'pour débuts']); // only a whole word
+  assert.deepEqual(['mardi', 'dans 15 jours', 'avant la fin du mois'].map((due) => dueShort({ due }, now).long), [false, false, true]);
   const said = (date, time) => saidLabel({ source: { date, time } }, undefined, now);
   assert.deepEqual([said('2026-12-25', '09:12:03'), said('2026-12-24', '17:45:00'), said('2026-12-18', '10:00:00')], ['dit à 09:12', 'dit hier, 17:45', 'dit le 18 déc.']);
   assert.equal(saidLabel({ date: '2026-12-24', source: { date: '2026-12-24', time: '17:40:00' } }, 'décidé', now), 'décidé hier, 17:40');

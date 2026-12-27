@@ -150,6 +150,13 @@ done
 [[ $logs != *"NO DIARIZATION"* ]] || echo "WARNING: voices will not be told apart, see: docker compose logs transcriber"
 [[ $(since_start rag) == *"model loaded"* ]] || echo "The search is still getting ready, by itself: it works a little later."
 
+expiry=$(key_expiry) || true
+[ -z "$expiry" ] || cat <<END
+
+Tailscale will sign this computer out on $expiry: the phone will no longer find it. If you prefer it to stay signed in:
+https://login.tailscale.com/admin/machines, this computer, its "..." menu, "Disable key expiry".
+END
+
 repo=$(cd ../.. && pwd)
 cat <<END
 

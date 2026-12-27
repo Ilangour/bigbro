@@ -82,6 +82,16 @@ test('a decision replaced since stays on the day it was taken; a day only shows 
   assert.deepEqual(on(14, said(14, 'B', { before: [said(14, 'A')] })), [['B', 'B']]);
 });
 
+test('a decision replaced since says what stands today', () => {
+  const said = (day, text, more) => ({ date: `2026-12-${day}`, text, source: { date: `2026-12-${day}`, time: '09:00:00', text }, ...more });
+  const on = (day, ...decisions) => bornOn({ projects: [{ id: 'p', decisions }] }, `2026-12-${day}`).decided.map((x) => [x.text, x.now]);
+  assert.deepEqual(on(11, said(14, 'C', { before: [said(11, 'B'), said(11, 'A')] })), [['B', 'C']]);
+  assert.deepEqual(on(14, said(14, 'C', { before: [said(11, 'B'), said(11, 'A')] })), [['C', undefined]]);
+  assert.deepEqual([10, 11].map((d) => on(d, said(14, 'C', { before: [said(11, 'B'), said(10, 'A')] }))), [[['A', 'C']], [['B', 'C']]]); // never the one in between
+  assert.deepEqual(on(10, said(14, 'A', { before: [said(11, 'B'), said(10, 'A')] })), [['A', undefined]]); // back to the first one
+  assert.deepEqual(on(11, said(11, 'A')), [['A', undefined]]); // an older PC
+});
+
 test('titles and gaps at their place in the text', () => {
   const rows = rowsOf(turns, { talks: talksOf(board, DAY), cover, unheard: [['10:44:12', 29], ['10:50:00', 4]] });
   assert.deepEqual(rows.map((r) => r.talk?.e.title ?? r.turn?.[2] ?? r.text), [

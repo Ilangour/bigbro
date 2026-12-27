@@ -36,7 +36,7 @@ export default function Ai({ pairing, state, filled, onClose, onSent }) {
       setNote({ ok: true, text: done });
       onSent();
     } catch {
-      setNote({ text: 'Le PC n’a pas reçu la clé. Vérifie que Tailscale est actif, puis réessaie.' });
+      setNote({ text: 'Le PC n’a pas reçu la clé. Vérifie qu’il est allumé et que Tailscale est actif sur ce téléphone, puis réessaie.' });
     } finally {
       clearTimeout(timer);
       setBusy(false);
@@ -83,6 +83,6 @@ const s = StyleSheet.create({
   muted: { ...T.small, color: C.dim },
   ok: { color: C.green },
   warn: { ...T.small, color: C.amber, marginTop: 4 },
-  input: { ...T.body, lineHeight: undefined, minHeight: 48, borderRadius: 12, backgroundColor: C.raised, color: C.text, paddingHorizontal: 16 },
+  input: { ...T.body, lineHeight: undefined, minHeight: 48, borderRadius: 12, borderWidth: 1, borderColor: C.box, backgroundColor: C.raised, color: C.text, paddingHorizontal: 15 },
   gap: { marginTop: 12 },
 });

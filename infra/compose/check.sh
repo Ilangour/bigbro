@@ -18,10 +18,16 @@ done
 
 # Stuck transcriber: a recording arrived more than 1 h ago and no transcript was written for 1 h (a part
 # takes ~10-25 min). After a quiet night the last transcript is old: a part that just arrived is no problem.
+# Nor is one left from last night, when the computer was switched on less than 1 h ago (a Mac does not say).
+up=$(cut -d . -f 1 /proc/uptime 2>/dev/null)
 waiting() { find "$DATA/inbox" -maxdepth 2 -type f -size +0 ! -name '.*' ! -name '*.json' ! -name '*.txt' "$@"; }
-if [ -n "$(waiting -mmin +60 | head -1)" ] && [ -z "$(find "$DATA/transcripts" -type f -mmin -60 | head -1)" ]; then
+if [ "${up:-3600}" -ge 3600 ] && [ -n "$(waiting -mmin +60 | head -1)" ] && [ -z "$(find "$DATA/transcripts" -type f -mmin -60 | head -1)" ]; then
   add stuck "$(waiting | wc -l) recording(s) waiting and no transcript for 1 h: is the transcriber stuck?"
 fi
+
+# Uploads the receiver could not write. Only counted: these lines hold the names of the recordings.
+refused=$(docker compose logs --since 20m webdav 2>/dev/null | grep -Ec '^[^]]*\] 5[0-9][0-9] PUT ')
+[ "$refused" -eq 0 ] || add refused "$refused upload(s) refused in the last 20 min: see docker compose logs webdav."
 
 # Failed recordings, as long as they are there (each has an .error.txt next to it).
 failed=$(find "$DATA/failed" -type f ! -name '.*' ! -name '*.txt' 2>/dev/null | wc -l)
@@ -46,8 +52,20 @@ if [ -f "$DATA/.last-backup" ] && [ -z "$(find "$DATA/.last-backup" -mmin -1560)
   add backup "No successful backup for more than 26 h."
 fi
 
-used=$(df -P "$DATA" | sed -n '2s/.* \([0-9]*\)%.*/\1/p')
-[ "$used" -lt 90 ] || add disk "Disk ${used}% full."
+# About 70 days of recording (144 MB a day).
+free=$(df -Pk "$DATA" | awk 'NR==2 {print $4}')
+[ "$free" -ge 10000000 ] || add disk "Only $((free / 1000000)) GB free on the disk."
+
+# Without Tailscale the phone finds nothing. No readable answer, or still starting: nothing said. Two kinds, to be told of both.
+state=$([ -z "$TS" ] || "$TS" status --json --peers=false 2>/dev/null | sed -n 's/.*"BackendState": *"\([A-Za-z]*\)".*/\1/p' | head -n 1)
+expiry=$(key_expiry)
+limit=$(date -u -d '+14 days' +%F 2>/dev/null || date -u -v+14d +%F)
+case $state in ''|Running|Starting|NoState) off="" ;; *) off=1 ;; esac
+if [ -n "$off" ]; then
+  add tailscale-off "Tailscale is not connected ($state): the phone cannot find this computer. Open it and sign in."
+elif [ -n "$expiry" ] && [[ ! $expiry > $limit ]]; then
+  add tailscale "Tailscale signs this computer out on $expiry: see https://login.tailscale.com/admin/machines, \"Disable key expiry\"."
+fi
 
 told=" $(cat "$DATA/.last-alert" 2>/dev/null) "
 new=""

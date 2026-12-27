@@ -40,8 +40,9 @@ rag          BGE-M3 embeddings + hybrid search (vectors + full text, scores adde
   address and login (`/api/`, see `rag/app_api.py`): each user only reads their own transcripts.
   Each account paired on a phone has its own queue and copies there (`app/account.js`): nothing recorded with
   one can be sent to another. If the PC changes its name or address, scan its new QR code: with the same login,
-  folder and password, what waits on the phone follows (on iPhone, close and reopen the app if parts stay "En
-  attente"). In Profile, each person chooses to keep the audio or to have the next ones deleted 24 h
+  folder and password, what waits on the phone follows; if the app is closed in between, its next launch finishes it
+  (on iPhone, close and reopen the app if parts stay "En attente"). A new code for the same address is tried on the PC
+  before it replaces the login that works. In Profile, each person chooses to keep the audio or to have the next ones deleted 24 h
   after they are transcribed, except what they tick; those already there leave only if asked, with a second question.
   Whatever makes an audio leave, 24 h pass between the moment the PC first sees it (`data/leaving/<user>.json`) and the
   deletion (also while the PC is off), and changing one's mind calls it off. An audio without a text of its own (nothing written, transcript missing
@@ -204,12 +205,16 @@ RESTIC_REPOSITORY=/media/disk/bigbro ./backup.sh restore-test
 `restore-test` restores the transcripts and voices of the last backup in a temporary folder and compares each file with
 the one here. What was erased or written again since is counted, not an error.
 
-`infra/compose/check.sh` reports a stopped service, a stuck transcriber, failed recordings, a
-dashboard more than 2 h late, a backup older than 26 h or a full disk, and sends each new kind of problem to your phone with [ntfy](https://ntfy.sh) if
+Tailscale signs a computer out after 180 days, and the phone then no longer finds it, unless you choose "Disable key
+expiry" for this computer on its [Machines page](https://login.tailscale.com/admin/machines). `setup.sh` prints the day.
+
+`infra/compose/check.sh` reports a stopped service, a stuck transcriber, refused uploads, failed recordings, a
+dashboard more than 2 h late, a backup older than 26 h, less than 10 GB free, or Tailscale signed out or about to be
+(14 days before), and sends each new kind of problem to your phone with [ntfy](https://ntfy.sh) if
 `secrets/ntfy-url` holds a private topic (see the top of the script). The Ansible install runs
 it every 15 minutes, and the backup every night when `bigbro_backup_repository` is set.
 
-A recording that stops the transcriber three times in a row, or cannot be decoded, goes to `data/failed/<user>/`
+A recording that stops the transcriber three times (power cuts do not count), or cannot be decoded, goes to `data/failed/<user>/`
 with the reason next to it, and the others go on. To try it again, move it back to the inbox.
 
 To measure a change to the search, on an invented corpus: see the top of `rag/test_search.py`.
@@ -226,7 +231,7 @@ docker run --rm -v "$PWD/transcriber":/t -w /t --entrypoint python compose-trans
 docker run --rm -v "$PWD/rag":/t -w /t --entrypoint python compose-rag test_rag.py
 (cd dashboard && python3 test_dashboard.py && python3 test_answer.py)
 webdav/test_accounts.sh          # one login never acts in the folder of another: the real Apache, invented accounts
-infra/compose/test_backup.sh     # the real restic, on invented data, in about a minute
+infra/compose/test_backup.sh     # the real restic, on invented data, in about two minutes
 infra/compose/test_check.sh
 infra/compose/test_setup.sh
 (cd app && node --test)

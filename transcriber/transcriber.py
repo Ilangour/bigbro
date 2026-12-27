@@ -46,6 +46,10 @@ POLL_S = 30
 SPLIT_S = int(os.environ.get("SPLIT_S", 900))  # duration of one part: PART_S in app/logic.js, Audio Memos "Split" setting
 TICK_S = 24 * 3600  # time left to change one's mind before an audio is deleted
 PART_NAME = re.compile(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d \d{1,4}\.m4a")  # partName in app/logic.js
+try:
+    BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip()  # another one each time the computer starts
+except OSError:
+    BOOT = None
 MAX_ATTEMPTS = 3  # a recording that stops the process (memory limit) this many times is set aside
 PASSING = {errno.ENOSPC, errno.EDQUOT, errno.EIO}  # the disk's fault, not the recording's: tried again later
 MIN_FREE = 50_000_000  # bytes: below, no hours of computing for a transcript that could not be written
@@ -669,9 +673,12 @@ def process(path, whisper, diarizer, voices, out=None):
 
 def read_attempts():
     """{path in the inbox: times it was started without an end}, kept on disk: the memory limit
-    kills the process without a word."""
+    kills the process without a word. Forgotten once the computer has restarted: a power cut is not a failed attempt."""
     try:
-        return {k: n for k, n in json.loads((DATA / "attempts.json").read_text()).items() if isinstance(n, int)}
+        saved = json.loads((DATA / "attempts.json").read_text())
+        if BOOT and saved.get("boot") not in (None, BOOT):
+            return {}
+        return {k: n for k, n in saved.items() if isinstance(n, int)}
     except (OSError, ValueError, AttributeError):
         return {}
 
@@ -680,7 +687,7 @@ def handle(owner, path, attempts, work):
     """Runs work() on a recording, then files it in done/ or failed/. It stays in the inbox, to be
     tried again, if the disk is at fault. Deleted only by expire() or erase(), if asked."""
     key, tried = str(path.relative_to(INBOX)), attempts.get(str(path.relative_to(INBOX)), 0)
-    save = lambda: write(DATA / "attempts.json", json.dumps(attempts))  # ASCII: a name may not be valid UTF-8
+    save = lambda: write(DATA / "attempts.json", json.dumps({**attempts, "boot": BOOT}))  # ASCII: a name may not be valid UTF-8
     error = None
     try:
         if tried >= MAX_ATTEMPTS:
@@ -791,8 +798,8 @@ def main():
                 path.unlink()  # erased from the phone while it was on its way
                 continue
             st = path.stat()
-            # empty file = upload started but no data yet: never touched
-            if st.st_size == 0 or sizes.get(path) != st.st_size or time.time() - st.st_mtime < STABLE_S:
+            # empty file = upload started but no data yet: never touched. abs(): received while the clock was ahead
+            if st.st_size == 0 or sizes.get(path) != st.st_size or abs(time.time() - st.st_mtime) < STABLE_S:
                 sizes[path] = st.st_size  # still uploading: look again next round
                 continue
             sizes.pop(path)
