@@ -56,8 +56,8 @@ function Account({ pairing, ai, onClose, onPair, onAi }) {
       known.current = chosen;
       show();
       setError(list ? null : 'Le PC doit être mis à jour pour gérer les audios.');
-    } catch {
-      setError('Audios indisponibles : le PC ne répond pas.');
+    } catch (e) {
+      setError(/^40[13]$/.test(e.message) ? 'Audios indisponibles tant que le code est refusé.' : 'Audios indisponibles : le PC ne répond pas.');
     }
   };
   useEffect(() => { if (pairing) { check(); load(); } }, [pairing]);
