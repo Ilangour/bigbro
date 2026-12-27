@@ -78,12 +78,13 @@ export function useApi(pairing, path) {
 
 // A search field. Android has no clearButtonMode: the cross is drawn here. The field keeps the value it opened with, as
 // one sent back at each letter loses some: it is emptied through `field`, a ref.
+// Its style must not depend on `query`: a change of layout makes Android write the first value back over the emptied field.
 export function SearchBox({ field, query, setQuery, label, style }) {
   const start = useRef(query).current;
   const cross = Platform.OS === 'android' && !!query;
   return (
     <View>
-      <TextInput ref={field} defaultValue={start} onChangeText={setQuery} placeholder={label} placeholderTextColor={C.dim} style={[s.search, style, cross && s.besideCross]}
+      <TextInput ref={field} defaultValue={start} onChangeText={setQuery} placeholder={label} placeholderTextColor={C.dim} style={[s.search, style, Platform.OS === 'android' && s.besideCross]}
         clearButtonMode="while-editing" returnKeyType="search" autoCorrect={false} cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel={label} />
       {cross && (
         <Pressable onPress={() => { field.current?.clear(); setQuery(''); }} style={s.cross} accessibilityRole="button" accessibilityLabel="Effacer la recherche">

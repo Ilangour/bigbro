@@ -931,7 +931,7 @@ const s = StyleSheet.create({
   chipOn: { backgroundColor: C.text }, // as a ticked box
   chipTextOn: { color: C.bg, fontWeight: '600' },
   otherDay: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
-  dayField: { minWidth: 112 },
+  dayField: { minWidth: 140 }, // wide enough for a whole date at 1.3: a field that changes width at the first letter loses it
   wrong: { color: C.amber },
   save: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 20, borderRadius: 12, backgroundColor: C.text },
   saveOff: { backgroundColor: C.raised },
