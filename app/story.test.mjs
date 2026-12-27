@@ -88,6 +88,7 @@ test('a decision replaced since says what stands today', () => {
   assert.deepEqual(on(11, said(14, 'C', { before: [said(11, 'B'), said(11, 'A')] })), [['B', 'C']]);
   assert.deepEqual(on(14, said(14, 'C', { before: [said(11, 'B'), said(11, 'A')] })), [['C', undefined]]);
   assert.deepEqual([10, 11].map((d) => on(d, said(14, 'C', { before: [said(11, 'B'), said(10, 'A')] }))), [[['A', 'C']], [['B', 'C']]]); // never the one in between
+  assert.deepEqual(on(10, said(14, 'A', { before: [said(11, 'B'), said(10, 'A')] })), [['A', undefined]]); // back to the first one
   assert.deepEqual(on(11, said(11, 'A')), [['A', undefined]]); // an older PC
 });
 

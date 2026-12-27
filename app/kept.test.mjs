@@ -341,6 +341,17 @@ test('a write of the move fails: the first one, nothing has moved; the others, t
   }
 });
 
+test('the files cannot be moved while an upload hangs: it is cancelled, and what waits leaves for the old address at once', async () => {
+  let hangs = true;
+  const S = { net: (url, signal) => (signal.aborted ? off() : hangs ? new Promise((_, no) => { signal.addEventListener('abort', () => no(new Error('aborted'))); }) : 201) }, app = launch(full(), S);
+  await settle();
+  S.broken = (what) => what.endsWith('.m4a'); hangs = false;
+  app.onPaired(next); S.alerts[0].press('Continuer'); await settle();
+  assert.deepEqual([S.alerts[1].title, app.pairingRef.current, app.uploading.current, app.screen().errors], ['Compte inchangé', zoe, null, {}]);
+  assert.deepEqual(app.queued(zoe), []);
+  assert.ok(!S.puts.some((u) => u.startsWith(next.url)));
+});
+
 test('another pairing that succeeds drops a move left behind', async () => {
   const kept = full(), S = { net: off, broken: (what) => what === 'move act-a.json' }, app = launch(kept, S);
   await settle();
@@ -369,7 +380,7 @@ test('an upload to the old address that never ends: cancelled by the move, every
   for (const erasure of [false, true]) { // stuck on a part, or on an erasure
     const kept = full();
     if (!erasure) kept.disk.delete(`${OLD}/erase/erase-1.json`);
-    const S = { net: (url, signal) => (toNew(url) ? 201 : new Promise((_, no) => { signal.addEventListener('abort', () => no(new Error('aborted'))); })) };
+    const S = { net: (url, signal) => (toNew(url) ? 201 : new Promise((_, no) => { signal?.addEventListener('abort', () => no(new Error('aborted'))); })) };
     const app = launch(kept, S);
     await settle();
     const stuck = app.uploading.current;

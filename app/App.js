@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, AppState, BackHandler, Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, Alert, AppState, BackHandler, Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import {
   AudioModule, AudioQuality, IOSOutputFormat, requestNotificationPermissionsAsync, requestRecordingPermissionsAsync, setAudioModeAsync,
@@ -535,6 +535,7 @@ export default function App() {
       } else await SecureStore.setItemAsync('pairing', JSON.stringify(p));
     } catch {
       Alert.alert('Compte inchangé', 'Ce téléphone n’a pas pu garder la nouvelle adresse. Rien n’est perdu : scanne à nouveau le QR code.');
+      upload(); // the one under way may have been cancelled
       return;
     }
     // What can still be erased has moved too.
@@ -687,6 +688,8 @@ function Scanner({ checking, onPaired, onCancel }) {
     const sub = AppState.addEventListener('change', (s) => { if (s === 'active') readPermission(); }); // back from the settings
     return () => { back.remove(); sub.remove(); };
   }, []);
+  const told = checking ? 'Je vérifie ce code…' : error;
+  useEffect(() => { if (told) AccessibilityInfo.announceForAccessibility(told); }, [told]);
 
   if (!permission) return <View style={s.screen} />;
   if (!permission.granted) {
@@ -715,7 +718,7 @@ function Scanner({ checking, onPaired, onCancel }) {
           }
         }} />
       <View style={s.scanBar}>
-        <Text style={s.scanText} accessibilityLiveRegion="polite">{checking ? 'Je vérifie ce code…' : error ?? 'Vise le QR code affiché sur le PC'}</Text>
+        <Text style={s.scanText}>{told ?? 'Vise le QR code affiché sur le PC'}</Text>
         <Pressable onPress={onCancel} style={s.scanCancel} accessibilityRole="button"><Text style={[s.scanText, s.strong]}>Annuler</Text></Pressable>
       </View>
     </View>

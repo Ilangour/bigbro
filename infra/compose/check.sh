@@ -56,11 +56,12 @@ fi
 free=$(df -Pk "$DATA" | awk 'NR==2 {print $4}')
 [ "$free" -ge 10000000 ] || add disk "Only $((free / 1000000)) GB free on the disk."
 
-# Without Tailscale the phone finds nothing. No readable answer: nothing said. Two kinds, to be told of both.
+# Without Tailscale the phone finds nothing. No readable answer, or still starting: nothing said. Two kinds, to be told of both.
 state=$([ -z "$TS" ] || "$TS" status --json --peers=false 2>/dev/null | sed -n 's/.*"BackendState": *"\([A-Za-z]*\)".*/\1/p' | head -n 1)
 expiry=$(key_expiry)
 limit=$(date -u -d '+14 days' +%F 2>/dev/null || date -u -v+14d +%F)
-if [ -n "$state" ] && [ "$state" != Running ]; then
+case $state in ''|Running|Starting|NoState) off="" ;; *) off=1 ;; esac
+if [ -n "$off" ]; then
   add tailscale-off "Tailscale is not connected ($state): the phone cannot find this computer. Open it and sign in."
 elif [ -n "$expiry" ] && [[ ! $expiry > $limit ]]; then
   add tailscale "Tailscale signs this computer out on $expiry: see https://login.tailscale.com/admin/machines, \"Disable key expiry\"."

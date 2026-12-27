@@ -105,7 +105,7 @@ export function bornOn(board, date) {
   const when = (x) => (x.source?.date === date && x.source.time ? seconds(x.source.time) : Infinity);
   const pick = (list, day, text) => (board?.projects ?? []).flatMap((p) => (p[list] ?? []).flatMap((x) => {
     const y = [x, ...(x.before ?? [])].find((z) => day(z) === date && !z.lean);
-    return y ? { text: y[text], source: y.source, ...(y !== x && { now: x[text] }) } : [];
+    return y ? { text: y[text], source: y.source, ...(y[text] !== x[text] && { now: x[text] }) } : [];
   })).sort((a, b) => (when(a) === when(b) ? 0 : when(a) - when(b)));
   return { decided: pick('decisions', (d) => d.date, 'text'), todo: pick('mine', (t) => t.source?.date ?? t.since, 'what') };
 }

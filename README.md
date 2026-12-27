@@ -40,8 +40,9 @@ rag          BGE-M3 embeddings + hybrid search (vectors + full text, scores adde
   address and login (`/api/`, see `rag/app_api.py`): each user only reads their own transcripts.
   Each account paired on a phone has its own queue and copies there (`app/account.js`): nothing recorded with
   one can be sent to another. If the PC changes its name or address, scan its new QR code: with the same login,
-  folder and password, what waits on the phone follows (on iPhone, close and reopen the app if parts stay "En
-  attente"). In Profile, each person chooses to keep the audio or to have the next ones deleted 24 h
+  folder and password, what waits on the phone follows; if the app is closed in between, its next launch finishes it
+  (on iPhone, close and reopen the app if parts stay "En attente"). A new code for the same address is tried on the PC
+  before it replaces the login that works. In Profile, each person chooses to keep the audio or to have the next ones deleted 24 h
   after they are transcribed, except what they tick; those already there leave only if asked, with a second question.
   Whatever makes an audio leave, 24 h pass between the moment the PC first sees it (`data/leaving/<user>.json`) and the
   deletion (also while the PC is off), and changing one's mind calls it off. An audio without a text of its own (nothing written, transcript missing

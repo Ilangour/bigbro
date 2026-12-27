@@ -339,6 +339,7 @@ function Item({ text, p, kind, due, said, source, open, onPress, role = 'button'
 // The words and the due date of a task, in the place of its row. The fields keep the value they opened with: a value
 // sent back at each letter loses some.
 function Correct({ t, p, draft, save, onClose }) {
+  const { fontScale } = useWindowDimensions();
   const soon = dueChoices(), dated = daysTo(t.due_on) !== null, far = dated && !soon.some(([d]) => d === t.due_on);
   const [touched, setTouched] = useState(() => drafts.get(draft) ?? {});
   const touch = (x) => { if (drafts.has(draft)) { drafts.set(draft, { ...drafts.get(draft), ...x }); setTouched(drafts.get(draft)); } }; // else just closed
@@ -364,9 +365,10 @@ function Correct({ t, p, draft, save, onClose }) {
           return <Tap key={String(d)} on onPress={() => choose(d)} style={[s.chip, on && s.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: on }}><Text style={[s.chipText, on && s.chipTextOn]}>{label}</Text></Tap>;
         })}
       </View>
+      {/* The field is wide enough for its hint and a whole date: one that changes width at the first letter loses it. */}
       <View style={s.otherDay}>
         <Text style={s.meta}>Autre date</Text>
-        <TextInput ref={field} {...typing('other')} placeholder="ex. 12/01" placeholderTextColor={C.dim} selectTextOnFocus={start.goesOn !== 'other'} style={[s.search, s.dayField]} keyboardType="numbers-and-punctuation" maxLength={10}
+        <TextInput ref={field} {...typing('other')} placeholder="ex. 12/01" placeholderTextColor={C.dim} selectTextOnFocus={start.goesOn !== 'other'} style={[s.search, { minWidth: 140 * Math.max(1, fontScale / 1.3) }]} keyboardType="numbers-and-punctuation" maxLength={10}
           autoCorrect={false} returnKeyType="done" cursorColor={C.text} selectionColor={SELECTION} accessibilityLabel="Autre date, le jour puis le mois" />
         <Text style={[s.meta, s.shrink, wrong && s.wrong]} accessibilityLiveRegion="polite">{due && other.trim() ? dueLabel(due) : wrong && other.trim().length > 4 ? 'Cette date n’existe pas.' : ''}</Text>
       </View>
@@ -931,7 +933,6 @@ const s = StyleSheet.create({
   chipOn: { backgroundColor: C.text }, // as a ticked box
   chipTextOn: { color: C.bg, fontWeight: '600' },
   otherDay: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
-  dayField: { minWidth: 140 }, // wide enough for a whole date at 1.3: a field that changes width at the first letter loses it
   wrong: { color: C.amber },
   save: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 20, borderRadius: 12, backgroundColor: C.text },
   saveOff: { backgroundColor: C.raised },

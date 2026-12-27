@@ -95,6 +95,8 @@ in_days() { date -u -d "+$1 days" +%F; }
 tailscale() { printf '{\n  "BackendState": "%s",\n  "Self": {\n    %s\n    "DNSName": "pc.example.ts.net."\n  }\n}\n' "$1" "$2" > "$T/tailscale"; }
 fresh; tailscale Running "\"KeyExpiry\": \"$(in_days 15)T10:00:00Z\","; check
 is "Tailscale signs out in 15 days" $code 0
+tailscale Starting ''; check
+is "Tailscale still starting" $code 0
 tailscale Running ''; check
 is "Tailscale never signs out" $code 0
 tailscale Running "\"KeyExpiry\": \"$(in_days 13)T10:00:00Z\","; check; check
